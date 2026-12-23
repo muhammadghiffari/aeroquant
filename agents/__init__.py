@@ -16,6 +16,7 @@ from agents.risk_manager import (
 )
 
 __all__ = [
+    "RISK_SCHEMA_VERSION",
     "RiskDecision",
     "OrderIntent",
     "RiskStatus",

@@ -21,8 +21,7 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
-from datetime import datetime, timezone
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from orchestrator.state import CycleState, ValidatedCandidate
@@ -215,7 +214,6 @@ class EvidenceGatherer(ABC):
         ...
 
 
-from typing import Literal
 
 
 class StubEvidenceGatherer(EvidenceGatherer):

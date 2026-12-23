@@ -19,8 +19,6 @@ from data_engine.options_pricing import (
     _norm_cdf,
     _norm_ppf,
     XSP_STRIKE_INCREMENT,
-    SHORT_PUT_DELTA_TARGET,
-    SHORT_CALL_DELTA_TARGET,
 )
 
 

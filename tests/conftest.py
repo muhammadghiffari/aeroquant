@@ -6,7 +6,8 @@ All fixtures are pure data — no network, no LLM, no Alpaca.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+import socket
+from datetime import datetime, timezone
 from typing import Literal
 
 import numpy as np
@@ -26,6 +27,19 @@ from agents.risk_manager import (
     RiskParams,
     TradeSide,
 )
+
+
+@pytest.fixture(autouse=True)
+def no_network(monkeypatch):
+    """Any connection to another machine fails the test."""
+    real_connect = socket.socket.connect
+
+    def connect(self, address):
+        if isinstance(address, tuple) and address[0] not in ("127.0.0.1", "::1"):
+            raise AssertionError(f"tests must not use the network: {address}")
+        return real_connect(self, address)
+
+    monkeypatch.setattr(socket.socket, "connect", connect)
 
 
 # ---------------------------------------------------------------------------

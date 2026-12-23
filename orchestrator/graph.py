@@ -32,18 +32,10 @@ from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Send
 
-from orchestrator.state import CyclePhase, CycleState, MAX_REPAIR_HOPS
+from orchestrator.state import CycleState
 
 if TYPE_CHECKING:
-    from orchestrator.boundaries import (
-        CandidateBuilder,
-        EvidenceGatherer,
-        SemanticMemory,
-        TradingMandate,
-    )
-    from data_engine.quant_engine import QuantEngine
-    from agents.risk_manager import RiskManager
-    from orchestrator.boundaries import CyclePersistence
+    pass
 
 logger = logging.getLogger("aeroquant.graph")
 

@@ -16,10 +16,7 @@ from execution.force_close_guard import (
     ForceCloseGuard,
     ForceCloseJob,
     ShortLegPosition,
-    CloseOrder,
     PositionStatus,
-    CLAIMED_BY_FORCE_CLOSE,
-    DEFAULT_DTE_THRESHOLD,
 )
 
 

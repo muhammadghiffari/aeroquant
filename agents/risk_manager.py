@@ -39,9 +39,9 @@ import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
 logger = logging.getLogger("aeroquant.risk_manager")
 
@@ -587,15 +587,15 @@ class RiskManager:
         Total max loss = sum of max_loss per side.
         """
         # Separate legs by option type
-        put_legs  = [l for l in spread.legs if l.option_type == "put"]
-        call_legs = [l for l in spread.legs if l.option_type == "call"]
+        put_legs  = [leg for leg in spread.legs if leg.option_type == "put"]
+        call_legs = [leg for leg in spread.legs if leg.option_type == "call"]
 
         def compute_one_side(option_legs: list[LegSpec]) -> float:
             """Compute max loss for one side of the Iron Condor."""
             if not option_legs:
                 return 0.0
-            shorts = [l for l in option_legs if l.is_short]
-            longs  = [l for l in option_legs if not l.is_short]
+            shorts = [leg for leg in option_legs if leg.is_short]
+            longs  = [leg for leg in option_legs if not leg.is_short]
             if not shorts or not longs:
                 return 0.0
 
@@ -608,8 +608,8 @@ class RiskManager:
             qty = shorts[0].quantity
 
             # Net credit = short premium received - long premium paid (per contract)
-            short_credit_per_contract = sum(l.mid_price * l.quantity for l in shorts) / qty
-            long_debit_per_contract  = sum(l.mid_price * l.quantity for l in longs)  / qty
+            short_credit_per_contract = sum(leg.mid_price * leg.quantity for leg in shorts) / qty
+            long_debit_per_contract  = sum(leg.mid_price * leg.quantity for leg in longs)  / qty
             net_credit = short_credit_per_contract - long_debit_per_contract
 
             # Max loss = (spread_width × $100 × qty) - (net_credit × qty)

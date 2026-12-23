@@ -28,10 +28,9 @@ if the team decides to revise them.
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Annotated, Literal
+from typing import Literal
 
 import numpy as np
 import pandas as pd
@@ -327,7 +326,6 @@ class QuantEngine:
           - STALE if 31–251 rows
           - ESTIMATED if 21–30 rows (partial window)
         """
-        required = self.hv_lookback + 1
         n = len(closes)
         if n < 21:  # practical minimum — can't even compute 20-day returns
             raise ValueError(

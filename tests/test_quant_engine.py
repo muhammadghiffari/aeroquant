@@ -16,14 +16,13 @@ No network calls. No LLM. Pure data fixtures.
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
+from datetime import timezone
 
 import numpy as np
 import pandas as pd
 import pytest
 
 from data_engine.quant_engine import (
-    QuantEngine,
     QuantMetrics,
     MarketDataBundle,
     EvidenceEnvelope,

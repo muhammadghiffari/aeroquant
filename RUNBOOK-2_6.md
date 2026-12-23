@@ -264,7 +264,7 @@ ENVIRONMENT_ID=scratch-ghiffari
 EOF
 ```
 
-Now put **real scratch-account** values into `.env` (never `.env.example`) — `ENVIRONMENT_ID=scratch-ghiffari`, Ghiffari's own scratch Alpaca keys, Ghiffari's own Anthropic and Featherless keys. **`BYTEPLUS_*` vars are deliberately not included** — BytePlus Ark is not part of the confirmed provider decision (PRD §5.3/§12).
+Now put **real scratch-account** values into `.env` (never `.env.example`) — `ENVIRONMENT_ID=scratch-ghiffari`, Ghiffari's own scratch Alpaca keys, Ghiffari's own Anthropic and Featherless keys. **`another provider` vars are deliberately not included** — another provider is not part of the confirmed provider decision (PRD §5.3/§12).
 
 **Check:** `git status` shows `.env` is ignored, not tracked. **Repeat this entire section for Raka (`~/aeroquant-raka/`, `ENVIRONMENT_ID=scratch-raka`) and Amil (`~/aeroquant-amil/`, `ENVIRONMENT_ID=scratch-amil`).**
 
@@ -275,7 +275,7 @@ Now put **real scratch-account** values into `.env` (never `.env.example`) — `
 ```bash
 # 👤 as: ghiffari (repeat for raka, amil)  📁 in: anywhere
 curl -sS -o /dev/null -w "Alpaca paper API: %{http_code}\n" https://paper-api.alpaca.markets/v2/clock
-curl -sS -o /dev/null -w "BluePack API:    %{http_code}\n" https://ai.bluepack.my.id/anthropic
+curl -sS -o /dev/null -w "a third-party gateway (no longer approved) API:    %{http_code}\n" (address removed)
 curl -sS -o /dev/null -w "Featherless API:  %{http_code}\n" https://api.featherless.ai/v1
 ```
 
@@ -283,17 +283,17 @@ curl -sS -o /dev/null -w "Featherless API:  %{http_code}\n" https://api.featherl
 
 ---
 
-## 7. BluePack / `model_gateway.py` smoke test (5 min, per person)
+## 7. a third-party gateway (no longer approved) / `model_gateway.py` smoke test (5 min, per person)
 
-**BluePack (`https://ai.bluepack.my.id/anthropic`) is the adopted primary Anthropic-compatible endpoint** (PRD §5.3, adopted 2026-08-31). This test verifies it end-to-end before any scored trading.
+**a third-party gateway (no longer approved) (`(address removed)`) is the adopted primary Anthropic-compatible endpoint** (PRD §5.3, adopted 2026-08-31). This test verifies it end-to-end before any scored trading.
 
-Set `ANTHROPIC_BASE_URL=https://ai.bluepack.my.id/anthropic` in your `.env` alongside your `ANTHROPIC_API_KEY`.
+Set `ANTHROPIC_BASE_URL=(address removed)` in your `.env` alongside your `ANTHROPIC_API_KEY`.
 
 🤖 **CLAUDE CODE prompt** (run inside your own `~/aeroquant-<name>/`, venv active, `.env` filled in):
 
 > Write `tests/smoke_anthropic.py` that loads `.env`, calls both `claude-haiku-4-5-20251001` and `claude-sonnet-5` via `model_gateway.py`'s `ModelGateway` with the `fast_analysis` policy, using a one-line "reply with exactly: OK" prompt, and prints the reply plus the provider name returned. Then run it.
 
-**Check:** both models reply `OK` via BluePack with nonzero token counts. Auth error → double-check the API key is correct and `ANTHROPIC_BASE_URL` is set. 429 → note your rate-limit tier now.
+**Check:** both models reply `OK` via a third-party gateway (no longer approved) with nonzero token counts. Auth error → double-check the API key is correct and `ANTHROPIC_BASE_URL` is set. 429 → note your rate-limit tier now.
 
 ---
 
@@ -306,7 +306,7 @@ Copy `model_gateway.py` into your own worktree root first (`~/aeroquant-<name>/m
 python model_gateway.py
 ```
 
-**Check:** every policy prints `served by bluepack-coding-...` under normal conditions (BluePack is the adopted primary; PRD §5.3). To confirm the Featherless fallback itself works:
+**Check:** every policy prints `served by (model name removed)` under normal conditions (a third-party gateway (no longer approved) is the adopted primary; PRD §5.3). To confirm the Featherless fallback itself works:
 
 ```bash
 # 👤 as: ghiffari  📁 in: ~/aeroquant-ghiffari/

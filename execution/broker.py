@@ -324,7 +324,6 @@ class AlpacaConcreteBroker(AlpacaBroker):
 
     def is_market_open(self) -> bool:
         """True if market is currently open (RTH or GTH). Used to gate trading."""
-        from alpaca.trading.client import TradingClient
         try:
             client = self._client()
             clock = client.get_clock()

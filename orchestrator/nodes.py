@@ -31,14 +31,7 @@ from orchestrator.state import (
 )
 
 if TYPE_CHECKING:
-    from data_engine.quant_engine import EvidenceEnvelope, MarketDataBundle, QuantMetrics
-    from agents.risk_manager import RiskDecision, RiskManager, TradeProposal
-    from orchestrator.boundaries import (
-        CandidateBuilder,
-        EvidenceGatherer,
-        SemanticMemory,
-        TradingMandate,
-    )
+    pass
 
 logger = logging.getLogger("aeroquant.nodes")
 
@@ -527,7 +520,7 @@ def node_volatility(state: CycleState) -> CycleState:
     Volatility Analyst: classify the volatility regime.
 
     Policy: fast_analysis.
-    Model: Claude Haiku 4.5 equivalent (via BluePack).
+    Model: set in model_gateway.py.
     """
     if state.is_failure():
         return state
@@ -669,7 +662,7 @@ def node_technical(state: CycleState) -> CycleState:
     """
     Technical Manager: synthesize Volatility + Macro into directional conviction.
 
-    Policy: strong_reasoning (Sonnet-equivalent via BluePack).
+    Policy: strong_reasoning.
     """
     if state.is_failure():
         return state

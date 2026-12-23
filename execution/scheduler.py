@@ -23,7 +23,7 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from execution.broker import AlpacaBroker, BrokerPosition, BrokerOrder
+    pass
 
 logger = logging.getLogger("aeroquant.scheduler")
 

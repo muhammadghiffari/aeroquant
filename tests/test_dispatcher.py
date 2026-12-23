@@ -24,12 +24,7 @@ from agents.risk_manager import (
     LegIntent,
     OrderIntent,
     RiskDecision,
-    RiskParams,
     RiskStatus,
-    SpreadSpec,
-    TradeProposal,
-    LegSpec,
-    TradeSide,
 )
 from execution.order_dispatcher import OrderDispatcher
 

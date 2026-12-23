@@ -94,20 +94,20 @@ Standard equity/ETF options (SPY, QQQ) are American-style: early exercise expose
 
 ### 5.3 LLM Provider & Orchestration Decision — updated in 2.6
 
-**Primary decision (adopted 2026-08-31): BluePack as the primary Anthropic-compatible provider.**
+**Primary decision (adopted 2026-08-31): a third-party gateway (no longer approved) as the primary Anthropic-compatible provider.**
 
-- **What BluePack is:** BluePack (`https://ai.bluepack.my.id/anthropic`) is an independently-operated Anthropic-compatible API endpoint. It is **not** an Anthropic-owned or Anthropic-affiliated service. The team has verified it passes a four-part smoke test (direct Anthropic-compatible request, tool calling, structured output, and three-policy `model_gateway.py` test) on 2026-08-31. No billing, ToS-equivalence, or model-parity claims are made beyond what has been directly verified.
-- **How it is used:** `ANTHROPIC_BASE_URL=https://ai.bluepack.my.id/anthropic` with a standard `ANTHROPIC_API_KEY`. The existing `_anthropic()` client builder in `model_gateway.py` already reads `ANTHROPIC_BASE_URL` from the environment, so no code change is required to adopt this endpoint.
+- **What a third-party gateway (no longer approved) is:** a third-party gateway (no longer approved) (`(address removed)`) is an independently-operated Anthropic-compatible API endpoint. It is **not** an Anthropic-owned or Anthropic-affiliated service. The team has verified it passes a four-part smoke test (direct Anthropic-compatible request, tool calling, structured output, and three-policy `model_gateway.py` test) on 2026-08-31. No billing, ToS-equivalence, or model-parity claims are made beyond what has been directly verified.
+- **How it is used:** `ANTHROPIC_BASE_URL=(address removed)` with a standard `ANTHROPIC_API_KEY`. The existing `_anthropic()` client builder in `model_gateway.py` already reads `ANTHROPIC_BASE_URL` from the environment, so no code change is required to adopt this endpoint.
 - **Approval date:** 2026-08-31. Any additional endpoints require an explicit team decision documented here before use.
-- **Claude Code subscription OAuth routing: still prohibited.** Routing through a Claude Code or ChatGPT-Plus subscription token (whether via official or proxy endpoints) remains a ToS violation and a closed decision. This prohibition is unaffected by the BluePack adoption.
+- **Claude Code subscription OAuth routing: still prohibited.** Routing through a Claude Code or ChatGPT-Plus subscription token (whether via official or proxy endpoints) remains a ToS violation and a closed decision. This prohibition is unaffected by the a third-party gateway (no longer approved) adoption.
 
 **Fallback provider: Featherless.ai (unchanged from 2.5).**
 - Featherless remains the confirmed secondary/fallback provider, wired via `model_gateway.py`'s circuit-breaker + fallback-chain design. Qwen3-32B is the active default. GLM-4.7-Flash / GLM-5.2 remain a candidate swap under evaluation — see the GLM evaluation notes in 2.6's version note and do not switch until the corrected smoke test passes.
-- BytePlus Ark remains explicitly deferred (no partner/subscription evidence) and is not in the active fallback chain.
+- another provider remains explicitly deferred (no partner/subscription evidence) and is not in the active fallback chain.
 
 **Strategic caveat on provider mix (carried forward):** `critic`/`strong_reasoning` gate real order placement. Auto-fallback to Featherless during exactly the moments the primary is degraded (which may correlate with high market volatility) is a quality trade-off, not a free reliability win. The fallback chain handles this automatically, but the team should be aware of it in live operation.
 
-**Orchestration — LangGraph, not a chat-CLI agent.** *(Unchanged from 2.4.)* A vendor-native Claude Agent SDK option was considered and rejected for the core trading loop (Claude-only by design, built around a single agent, not a multi-role checkpointed graph). The Claude Code subscription OAuth routing prohibition (raised and rejected in 2.3) remains closed and is unaffected by the BluePack adoption.
+**Orchestration — LangGraph, not a chat-CLI agent.** *(Unchanged from 2.4.)* A vendor-native Claude Agent SDK option was considered and rejected for the core trading loop (Claude-only by design, built around a single agent, not a multi-role checkpointed graph). The Claude Code subscription OAuth routing prohibition (raised and rejected in 2.3) remains closed and is unaffected by the a third-party gateway (no longer approved) adoption.
 
 ### 5.4 Engineering Architecture — consolidated from the Architecture Discussion Pack (v0.2, now retired as a standalone file)
 
@@ -235,7 +235,7 @@ The team is running **three official competition accounts in parallel, one per m
 - The settlement bug (§9) could be fixed or worsen mid-week without notice — re-verify daily, don't assume Aug 26 status holds all week.
 - Judging-criteria numeric weighting between the five dimensions still isn't published — P&L Performance treated as lead, rest roughly equal.
 - **The FAQ's own internal Thursday/Friday inconsistency (above) is not something this document can close** — it is a genuine ambiguity in the organizer's own published material. The adopted Thursday-close posture is a risk-management choice, not a resolution of the ambiguity itself.
-- **BytePlus Ark inclusion in `model_gateway.py` (§5.3)** — no partner or subscription evidence found; not adopted in this revision; needs an explicit team decision (keep with justification, or remove from the live fallback chain).
+- **another provider inclusion in `model_gateway.py` (§5.3)** — no partner or subscription evidence found; not adopted in this revision; needs an explicit team decision (keep with justification, or remove from the live fallback chain).
 - **Submission-deadline WIT/UTC discrepancy (§11)** — reconfirm the live countdown directly close to Friday; current best read is 15:00 UTC (two independent sources agree), the WIT-labeled screenshot showing 13:00 UTC is most likely a site mislabel, not a moved deadline, but this should not be assumed without a final check.
 - **Reviewed and explicitly rejected (2.4, unchanged):** `vilkovgr/0dte-strategies` as a source for upweighting the §5.1 skew signal — the repo's own committed test artifacts were found internally inconsistent for the exact cited table (e.g. differing Sharpe ratios and observation counts for what should be one calculation), and it separately documents its own August 2026 transaction-cost unit-scale bug. Not cited or relied upon anywhere in this PRD.
 - **Architecture Discussion Pack open items, carried forward from §5.4:** embedding provider, VPS geographic placement confirmation, Reflexion rule-activation threshold, integration/release DRI, MCP compliance interpretation for the EvidenceGateway pattern.

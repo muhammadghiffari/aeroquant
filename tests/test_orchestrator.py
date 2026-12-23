@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
-import os
-import signal
 import sqlite3
 import subprocess
 import sys
@@ -455,7 +453,6 @@ class TestDurableSqliteCheckpoints:
         writer = textwrap.dedent(
             """
             import os
-            import signal
             import sqlite3
             import sys
             from typing_extensions import TypedDict
@@ -485,7 +482,7 @@ class TestDurableSqliteCheckpoints:
             config = {"configurable": {"thread_id": "account-process:cycle-process"}}
             graph.invoke({"marker": "process-a"}, config)
             assert graph.get_state(config).values["marker"] == "process-a:written"
-            os.kill(os.getpid(), signal.SIGKILL)
+            os._exit(137)
             """
         )
         reader = textwrap.dedent(
@@ -529,7 +526,7 @@ class TestDurableSqliteCheckpoints:
             text=True,
             timeout=30,
         )
-        assert written.returncode == -signal.SIGKILL, written.stderr
+        assert written.returncode == 137, written.stderr
         recovered = subprocess.run(
             [sys.executable, "-c", reader, str(database_path)],
             capture_output=True,

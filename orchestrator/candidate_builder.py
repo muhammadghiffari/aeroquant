@@ -29,7 +29,6 @@ from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
 from data_engine.options_pricing import (
-    XSP_STRIKE_INCREMENT,
     SHORT_PUT_DELTA_TARGET,
     SHORT_CALL_DELTA_TARGET,
     MIN_DTE,
@@ -42,7 +41,7 @@ from orchestrator.state import CandidateProvenance, CycleState, ValidatedCandida
 from agents.risk_manager import LegSpec, SpreadSpec, TradeProposal, TradeSide
 
 if TYPE_CHECKING:
-    from data_engine.quant_engine import EvidenceEnvelope, MarketDataBundle, QuantMetrics
+    pass
 
 logger = logging.getLogger("aeroquant.candidate_builder")
 

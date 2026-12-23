@@ -192,7 +192,7 @@ class BrokerPositionTracker:
                 p.status = "open"
                 p.close_order_id = None
                 p.claimed_by = None
-                p.claimed_by = None
+                p.claimed_at = None
 
     # ---- Reconciliation ----
 
@@ -352,7 +352,7 @@ def _broker_pos_to_snapshot(p) -> BrokerPositionSnapshot:
         expiration=expiration,
         quantity=qty,
         status="open" if qty != 0 else "closed",
-        unrealized_pl=float(getattr(p, "unrealized_pl", 0) or 0),
+        unrealized_pnl=float(getattr(p, "unrealized_pl", 0) or 0),
         realized_pnl=float(getattr(p, "realized_pnl", 0) or 0),
         bid=getattr(p, "current_bid", None),
         ask=getattr(p, "current_ask", None),

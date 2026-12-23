@@ -25,3 +25,9 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - Days to expiry count days in New York. In UTC the evening is already the next day.
 - There are 7 days, one more than asked: `stop-loss` shows the close with a loss.
 - The evidence that the graph passes on now includes the option chain and the account. Without them no candidate could ever be built in a real run.
+
+## Task 3
+- `SimBroker` fills at the quoted bid and ask, and only within the limit. Without a quote nothing fills. Besides the script it takes the quotes and a clock, so a replay gives the same result every time.
+- The shared tests run the real adapter against the SDK's own class and models. They showed these faults, now fixed: cancelling called a method the SDK does not have, so it never worked; the status `canceled` and seven others were unknown and caused an error; a failed lookup looked the same as "not found"; every real position stopped the scheduler with an error.
+- The real adapter accepts only `https://paper-api.alpaca.markets` and an account number that starts with PA, and checks that the keys belong to that account.
+- Changed tests in `tests/test_broker.py`: the made-up address became the paper address, because every other address is now refused; and an option expires at 16:00 New York time (21:00 UTC in winter), not at midnight UTC, which was 21 hours too early.

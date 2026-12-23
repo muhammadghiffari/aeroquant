@@ -21,12 +21,17 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from alpaca.trading.requests import GetOrderByIdRequest
+
+from data_engine.market_time import last_trading_moment
 from data_engine.options_pricing import parse_occ_symbol
 
 if TYPE_CHECKING:
     from alpaca.trading.requests import OrderRequest
 
 logger = logging.getLogger("aeroquant.broker")
+
+PAPER_URL = "https://paper-api.alpaca.markets"
 
 SCHEMA_VERSION = "2.6.0"
 
@@ -48,13 +53,26 @@ class OrderStatus(str, Enum):
     ACCEPTED = "accepted"
     PARTIALLY_FILLED = "partially_filled"
     FILLED = "filled"
-    CANCELLED = "cancelled"
+    CANCELLED = "canceled"  # Alpaca's spelling
+    DONE_FOR_DAY = "done_for_day"
+    REPLACED = "replaced"
+    PENDING_REVIEW = "pending_review"
+    ACCEPTED_FOR_BIDDING = "accepted_for_bidding"
+    STOPPED = "stopped"
+    CALCULATED = "calculated"
+    HELD = "held"
     EXPIRED = "expired"
     PENDING_NEW = "pending_new"
     PENDING_CANCEL = "pending_cancel"
     PENDING_REPLACE = "pending_replace"
     REJECTED = "rejected"
     SUSPENDED = "suspended"
+
+
+# An order in one of these states never changes again.
+FINAL_STATUSES = frozenset({
+    OrderStatus.FILLED, OrderStatus.CANCELLED, OrderStatus.EXPIRED, OrderStatus.REJECTED, OrderStatus.REPLACED,
+})
 
 
 @dataclass
@@ -69,6 +87,7 @@ class BrokerPosition:
     expiration: datetime | None = None
     strike: float | None = None
     position_type: str | None = None  # "call" | "put" for OCC option symbols
+    mark_price: float | None = None  # the broker's current price; None if it gives none
 
 
 @dataclass
@@ -79,11 +98,10 @@ class BrokerOrder:
     status: OrderStatus
     symbol: str | None
     filled_qty: int
-    filled_avg_price: float | None
+    filled_avg_price: float | None  # multi-leg: net price for one spread, negative = received
     created_at: datetime
     updated_at: datetime
-    # For MLEG: legs are tracked individually via the broker's order legs field
-    legs: list[dict] | None = None
+    client_order_id: str = ""
 
 
 @dataclass
@@ -94,6 +112,7 @@ class AccountSnapshot:
     cash: float
     portfolio_value: float
     equity: float
+    last_equity: float  # at the close of the day before
     alpaca_account_id: str
     timestamp: datetime
 
@@ -180,6 +199,9 @@ class AlpacaConcreteBroker(AlpacaBroker):
         base_url: str,
         account_id: str,
     ) -> None:
+        if base_url.rstrip("/") != PAPER_URL:
+            raise ValueError(f"only the paper trading address is allowed: {PAPER_URL}")
+        _require_paper_account(account_id)
         self._account_id = account_id
         self._sdk_client = None  # lazily initialized
         self._key = api_key
@@ -206,14 +228,17 @@ class AlpacaConcreteBroker(AlpacaBroker):
     def get_account(self) -> AccountSnapshot:
         client = self._client()
         acct = client.get_account()
-        from datetime import datetime as dt, timezone as tz
+        _require_paper_account(acct.account_number)
+        if acct.account_number != self._account_id:
+            raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")
         return AccountSnapshot(
-            buying_power=float(acct.buying_power or "0"),
-            cash=float(acct.cash or "0"),
-            portfolio_value=float(acct.portfolio_value or "0"),
-            equity=float(acct.equity or "0"),
-            alpaca_account_id=acct.id or self._account_id,
-            timestamp=dt.now(tz.utc),
+            buying_power=float(acct.buying_power),
+            cash=float(acct.cash),
+            portfolio_value=float(acct.portfolio_value),
+            equity=float(acct.equity),
+            last_equity=float(acct.last_equity),
+            alpaca_account_id=acct.account_number,
+            timestamp=datetime.now(timezone.utc),
         )
 
     def get_positions(self) -> list[BrokerPosition]:
@@ -228,7 +253,7 @@ class AlpacaConcreteBroker(AlpacaBroker):
             raw_qty = int(Decimal(str(position.qty or "0")))
             side = getattr(position.side, "value", position.side).lower()
             quantity = -abs(raw_qty) if side == "short" else abs(raw_qty)
-            expiration, strike, position_type = _parse_occ_option_symbol(position.symbol)
+            expiration, strike, position_type = option_details(position.symbol)
             positions.append(BrokerPosition(
                 symbol=position.symbol,
                 quantity=quantity,
@@ -238,24 +263,27 @@ class AlpacaConcreteBroker(AlpacaBroker):
                 expiration=expiration,
                 strike=strike,
                 position_type=position_type,
+                mark_price=_number(getattr(position, "current_price", None)),
             ))
         return positions
 
     def get_order(self, order_id: str) -> BrokerOrder | None:
         client = self._client()
         try:
-            raw = client.get_order_by_id(order_id)
-        except Exception:  # noqa: BLE001
-            return None
+            raw = client.get_order_by_id(order_id, filter=GetOrderByIdRequest(nested=True))
+        except Exception as exc:  # noqa: BLE001
+            if _http_status_code(exc) == 404:
+                return None
+            raise BrokerLookupError("broker order lookup failed") from exc
         return BrokerOrder(
-            order_id=raw.id,
+            order_id=str(raw.id),
+            client_order_id=raw.client_order_id,
             status=OrderStatus(raw.status.value),
             symbol=raw.symbol,
-            filled_qty=int(raw.filled_qty or "0"),
-            filled_avg_price=float(raw.filled_avg_price or "0"),
+            filled_qty=int(Decimal(str(raw.filled_qty or "0"))),
+            filled_avg_price=_net_fill_price(raw),
             created_at=raw.created_at,
             updated_at=raw.updated_at,
-            legs=None,
         )
 
     def submit_order(
@@ -289,10 +317,12 @@ class AlpacaConcreteBroker(AlpacaBroker):
     def cancel_order(self, order_id: str) -> None:
         client = self._client()
         try:
-            client.cancel_order(order_id)
-            self._log.info("broker_cancel order_id=%s", order_id)
-        except Exception:  # noqa: BLE001 — 404 = already gone = fine
-            self._log.warning("broker_cancel_404 order_id=%s", order_id)
+            client.cancel_order_by_id(order_id)
+        except Exception as exc:  # noqa: BLE001
+            # 404: the order does not exist. 422: it is finished already.
+            if _http_status_code(exc) not in (404, 422):
+                raise BrokerLookupError("broker cancel failed") from exc
+        self._log.info("broker_cancel order_id=%s", order_id)
 
     def reconcile(self) -> dict:
         """Re-build position + open-order snapshot for ForceCloseGuard state rebuild."""
@@ -334,13 +364,35 @@ class AlpacaConcreteBroker(AlpacaBroker):
             return False
 
 
-def _parse_occ_option_symbol(symbol: str) -> tuple[datetime | None, float | None, str | None]:
-    """Parse Alpaca's OCC option symbol into scheduler metadata when applicable."""
+def option_details(symbol: str) -> tuple[datetime | None, float | None, str | None]:
+    """Last trading moment, strike and kind of an option; three times None for anything else."""
     parsed = parse_occ_symbol(symbol)
     if parsed is None:
         return None, None, None
     expiry, position_type, strike = parsed
-    return datetime(expiry.year, expiry.month, expiry.day, tzinfo=timezone.utc), strike, position_type
+    return last_trading_moment(expiry), strike, position_type
+
+
+def _require_paper_account(account_number: str) -> None:
+    if not str(account_number).startswith("PA"):
+        raise ValueError("only a paper account is allowed; its number starts with PA")
+
+
+def _number(value: object) -> float | None:
+    return None if value is None else float(value)
+
+
+def _net_fill_price(order) -> float | None:
+    """Price of one filled spread from its legs: bought minus sold. None if a price is missing."""
+    if not order.legs:
+        return _number(order.filled_avg_price)
+    total = 0.0
+    for leg in order.legs:
+        if leg.filled_avg_price is None or leg.side is None:
+            return None
+        ratio = float(leg.ratio_qty or 1)
+        total += (1 if leg.side.value == "buy" else -1) * ratio * float(leg.filled_avg_price)
+    return round(total, 4)
 
 
 def _http_status_code(exc: Exception) -> int | None:

@@ -15,8 +15,8 @@ def _broker() -> AlpacaConcreteBroker:
     return AlpacaConcreteBroker(
         api_key="key",
         api_secret="secret",
-        base_url="https://paper.example.test",
-        account_id="account-1",
+        base_url="https://paper-api.alpaca.markets",
+        account_id="PA-1",
     )
 
 
@@ -53,7 +53,7 @@ def test_trading_client_uses_url_override():
         api_key="key",
         secret_key="secret",
         paper=True,
-        url_override="https://paper.example.test",
+        url_override="https://paper-api.alpaca.markets",
     )
 
 
@@ -157,4 +157,4 @@ def test_position_snapshot_parses_occ_option_metadata():
     assert position.quantity == -3
     assert position.position_type == "put"
     assert position.strike == 550.0
-    assert position.expiration.isoformat() == "2024-12-05T00:00:00+00:00"
+    assert position.expiration.isoformat() == "2024-12-05T21:00:00+00:00"  # 16:00 in New York

@@ -11,3 +11,17 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - Ruff checks for real errors only (pyflakes and basic style). The wider default set gave 274 findings, almost all about style in code that was not being changed.
 - Changed test: `test_sqlite_checkpoint_survives_separate_python_processes` ends its process with `os._exit(137)` instead of `SIGKILL`. Windows has no `SIGKILL`, so the test failed there. Both stop at once, without cleaning up.
 - `tests/conftest.py` stops any test that connects to another machine.
+
+## Task 2
+- The exit rule now compares what it costs to buy the spread back with the credit received: take profit at half of the credit, stop at a loss of 1.25 times the credit. The old rule read the price the wrong way round and would have closed winners as losers. The arguments are now called `entry_credit` and `cost_to_close`.
+- Maximum loss is the lowest value of the whole spread at expiry, in dollars. For an iron condor that is (widest side - net credit) x 100 x contracts. The old code added both sides and did not multiply the credit by 100.
+- The risk rule uses the worst price the order accepts (5% beyond bid and ask), not the middle price. The real loss can then never be higher than the number that was approved.
+- Changed test: `test_compute_max_loss_from_legs_short_put_spread` expected about $49,900. The credit in it was not multiplied by 100. Worked out by hand it is (10 - 1.9545) x 100 x 50 = $40,227.50.
+- Every short contract needs a long contract of the same kind and expiry. Before, a short put with a long call passed with a computed loss of $0.
+- Two new rules in the risk gate: quotes older than 5 minutes at the moment of the decision are refused, and every rule records its value and its limit for the report.
+- The 5% bid-ask limit for each leg stays. No real chain was available to check it. In made-up prices it already stops any leg under $0.20, because one cent is more than 5% there, so real cheap wings may fail often. If it stops every real day, change `RiskParams.max_spread_pct`. The check with a real chain is in `docs/HUMAN.md`.
+- Generated data is labelled `generated` everywhere, never `alpaca_options_chain`. The builder accepts it, so a replay is possible; the paper broker refuses it (Task 5).
+- The trade size (1 contract) and the wing width ($5) are set in `data_engine/recorded.py`. A day file cannot change them.
+- Days to expiry count days in New York. In UTC the evening is already the next day.
+- There are 7 days, one more than asked: `stop-loss` shows the close with a loss.
+- The evidence that the graph passes on now includes the option chain and the account. Without them no candidate could ever be built in a real run.

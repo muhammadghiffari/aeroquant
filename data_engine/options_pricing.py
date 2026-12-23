@@ -14,7 +14,22 @@ option-chain contracts and quotes, never Black-Scholes-derived contracts or pric
 from __future__ import annotations
 
 import math
-from datetime import date, datetime, timezone
+import re
+from datetime import date, datetime
+
+from data_engine.market_time import market_date
+
+
+def parse_occ_symbol(symbol: str) -> tuple[date, str, float] | None:
+    """Expiry, 'call' or 'put', and strike from an OCC option symbol; None if it is not one."""
+    match = re.fullmatch(r"[A-Z]+(\d{6})([CP])(\d{8})", symbol)
+    if match is None:
+        return None
+    try:
+        expiry = datetime.strptime(match.group(1), "%y%m%d").date()
+    except ValueError:
+        return None
+    return expiry, "call" if match.group(2) == "C" else "put", int(match.group(3)) / 1000
 
 
 def _norm_cdf(x: float) -> float:
@@ -340,7 +355,7 @@ def nearest_valid_expiry(
         available_expiries: list of expiry dates as strings (YYYY-MM-DD)
         min_dte, max_dte: allowed DTE range
         preferred_dte: preferred DTE (select closest available to this)
-        as_of: UTC reference date/time used for deterministic selection.
+        as_of: reference time; its New York day counts for deterministic selection.
 
     Returns:
         Selected expiry string, or None if no valid expiry found.
@@ -359,7 +374,7 @@ def nearest_valid_expiry(
     if isinstance(as_of, datetime):
         if as_of.tzinfo is None:
             return None
-        today = as_of.astimezone(timezone.utc).date()
+        today = market_date(as_of)
     elif isinstance(as_of, date):
         today = as_of
     else:

@@ -20,6 +20,7 @@ MCP COMPLIANCE NOTE (PRD §12 open item):
 from __future__ import annotations
 
 import logging
+import math
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Literal
 
@@ -147,41 +148,27 @@ class ExitPolicy(ABC):
     """
 
     @abstractmethod
-    def should_close(
-        self,
-        position: dict,
-        current_credit: float,
-        max_credit: float,
-    ) -> tuple[bool, str]:
+    def should_close(self, *, entry_credit: float, cost_to_close: float) -> tuple[bool, str]:
         """
-        Returns (should_close, reason).
-        reason is one of: 'tp', 'sl', 'manual', 'mandate_change', 'force_close'.
+        Both numbers are dollars per share for the whole spread: what was received when it
+        was sold, and what it costs to buy it back now.
+        Returns (close, reason); reason is 'take_profit', 'stop_loss' or 'hold'.
         """
         ...
 
 
 class DefaultExitPolicy(ExitPolicy):
-    """
-    Stub: TP at 50% of max credit, SL at 125% of initial credit.
+    """Take profit at half of the credit. Stop at a loss of 1.25 times the credit."""
 
-    Matches PRD §8 defaults.
-    """
-
-    def should_close(
-        self,
-        position: dict,
-        current_credit: float,
-        max_credit: float,
-    ) -> tuple[bool, str]:
-        if max_credit <= 0:
-            return False, "no_credit"
-
-        ratio = current_credit / max_credit
-        if ratio >= 0.50:
-            return True, "tp"
-        if ratio <= -1.25:
-            return True, "sl"
-        return False, "no_signal"
+    def should_close(self, *, entry_credit: float, cost_to_close: float) -> tuple[bool, str]:
+        if not (math.isfinite(entry_credit) and math.isfinite(cost_to_close)):
+            raise ValueError("a price is missing")
+        profit = entry_credit - cost_to_close
+        if profit >= 0.50 * entry_credit:
+            return True, "take_profit"
+        if profit <= -1.25 * entry_credit:
+            return True, "stop_loss"
+        return False, "hold"
 
 
 # ---------------------------------------------------------------------------

@@ -175,6 +175,7 @@ def build_graph(
     quant_engine,
     risk_manager,
     persistence,
+    clock=None,
 ) -> StateGraph:
     """
     Build the AeroQuant LangGraph.
@@ -187,11 +188,14 @@ def build_graph(
         quant_engine: QuantEngine instance (existing deterministic module)
         risk_manager: RiskManager instance (existing deterministic module)
         persistence: CyclePersistence boundary
+        clock: returns the current time in UTC; a replay passes the time of its market day
 
     Returns:
         Uncompiled StateGraph (call .compile() on the result).
     """
     from orchestrator import nodes as n
+
+    clock = clock or n._utc_now
 
     # --- Create the graph ---
     builder_graph = StateGraph(CycleState)
@@ -207,15 +211,15 @@ def build_graph(
     )
     builder_graph.add_node(
         "evidence",
-        _node_update(lambda state: n.node_evidence(state, gatherer=gatherer)),
+        _node_update(lambda state: n.node_evidence(state, gatherer=gatherer, clock=clock)),
     )
     builder_graph.add_node(
         "quant",
-        _node_update(lambda state: n.node_quant(state, engine=quant_engine)),
+        _node_update(lambda state: n.node_quant(state, engine=quant_engine, clock=clock)),
     )
     builder_graph.add_node(
         "candidates",
-        _node_update(lambda state: n.node_candidates(state, builder=builder, mandate=mandate)),
+        _node_update(lambda state: n.node_candidates(state, builder=builder, mandate=mandate, clock=clock)),
     )
     builder_graph.add_node(
         "memory",
@@ -240,7 +244,7 @@ def build_graph(
     # Persistence
     builder_graph.add_node(
         "persist",
-        _node_update(lambda state: n.node_persist(state, persistence=persistence)),
+        _node_update(lambda state: n.node_persist(state, persistence=persistence, clock=clock)),
     )
 
     # -------------------------------------------------------------------------
@@ -315,6 +319,7 @@ def compile_graph(
     quant_engine,
     risk_manager,
     persistence,
+    clock=None,
     checkpointer=None,
     checkpoint_path: str | Path | None = None,
     interrupt_after: list[str] | None = None,
@@ -340,6 +345,7 @@ def compile_graph(
         quant_engine=quant_engine,
         risk_manager=risk_manager,
         persistence=persistence,
+        clock=clock,
     )
 
     if checkpointer is not None and checkpoint_path is not None:

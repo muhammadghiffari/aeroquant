@@ -144,7 +144,11 @@ def node_precheck(
 _MAX_EVIDENCE_AGE_SECONDS = 5 * 60
 
 
-def _parse_snapshot_timestamp(value: object) -> datetime:
+def _utc_now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def _parse_snapshot_timestamp(value: object, now: datetime) -> datetime:
     """Validate freshness without manufacturing a collection time."""
     if isinstance(value, datetime):
         timestamp = value
@@ -157,13 +161,13 @@ def _parse_snapshot_timestamp(value: object) -> datetime:
         raise ValueError("evidence snapshot_timestamp must be timezone-aware")
 
     timestamp = timestamp.astimezone(timezone.utc)
-    age_seconds = (datetime.now(timezone.utc) - timestamp).total_seconds()
+    age_seconds = (now - timestamp).total_seconds()
     if age_seconds < -60:
         raise ValueError("evidence snapshot_timestamp is implausibly in the future")
     if age_seconds > _MAX_EVIDENCE_AGE_SECONDS:
         raise ValueError(
-            f"evidence is stale ({age_seconds:.0f}s old; max "
-            f"{_MAX_EVIDENCE_AGE_SECONDS}s)"
+            f"old data: the quotes are {age_seconds / 60:.0f} minutes old, "
+            f"the limit is {_MAX_EVIDENCE_AGE_SECONDS // 60} (stale)"
         )
     return timestamp
 
@@ -211,6 +215,9 @@ def _serialize_evidence_bundle(bundle, snapshot_timestamp: datetime, raw: dict) 
         "news": raw.get("news", []) if isinstance(raw.get("news", []), list) else [],
         # Do not imply that indicative options data is OPRA/execution-grade.
         "options_data_tier": raw.get("options_data_tier", raw.get("options_feed", "unspecified")),
+        # Contract selection and the risk rules read these two.
+        "options_chain": raw.get("options_chain", {}),
+        "account_context": raw.get("account_context", {}),
     }
 
 
@@ -232,7 +239,7 @@ def _bundle_from_state_evidence(evidence: dict):
     payload = dict(evidence)
     for field in ("historical_closes", "historical_iv"):
         payload[field] = decode_series(payload.get(field), field)
-    for field in ("snapshot_timestamp", "news", "options_data_tier"):
+    for field in ("snapshot_timestamp", "news", "options_data_tier", "options_chain", "account_context"):
         payload.pop(field, None)
     return MarketDataBundle.model_validate(payload)
 
@@ -264,6 +271,7 @@ def node_evidence(
     *,
     gatherer,  # EvidenceGatherer
     symbol: str = "XSP",
+    clock=_utc_now,
 ) -> CycleState:
     """Gather and validate real market evidence; missing/stale data fails closed."""
     if state.is_failure():
@@ -278,7 +286,7 @@ def node_evidence(
 
         bundle = _bundle_from_state_evidence(raw)
         _assert_finite_bundle(bundle)
-        snapshot_timestamp = _parse_snapshot_timestamp(raw.get("snapshot_timestamp"))
+        snapshot_timestamp = _parse_snapshot_timestamp(raw.get("snapshot_timestamp"), clock())
         if DataQuality.UNAVAILABLE in (
             bundle.iv_quality,
             bundle.spot_quality,
@@ -313,6 +321,7 @@ def node_quant(
     *,
     engine,  # QuantEngine — the existing deterministic engine
     evidence: dict | None = None,
+    clock=_utc_now,
 ) -> CycleState:
     """Compute metrics with QuantEngine only; never synthesize market inputs."""
     if state.is_failure():
@@ -337,9 +346,9 @@ def node_quant(
 
         snapshot_value = ev.get("snapshot_timestamp")
         snapshot_timestamp = (
-            _parse_snapshot_timestamp(snapshot_value)
+            _parse_snapshot_timestamp(snapshot_value, clock())
             if snapshot_value is not None
-            else datetime.now(timezone.utc)
+            else clock()
         )
         envelope = EvidenceEnvelope(
             metrics=metrics,
@@ -395,6 +404,7 @@ def node_candidates(
     *,
     builder,  # CandidateBuilder
     mandate,  # TradingMandate
+    clock=_utc_now,
 ) -> CycleState:
     """Obtain real, provenance-bearing candidates through CandidateBuilder.
 
@@ -418,7 +428,7 @@ def node_candidates(
                     "phase": CyclePhase.CANDIDATES,
                     "candidates": [],
                     "candidate_readiness": CandidateReadiness.NOT_READY,
-                    "candidate_reason": (
+                    "candidate_reason": getattr(builder, "reason", "") or (
                         "No validated options-chain candidate is available; "
                         "contract selection is not ready"
                     ),
@@ -430,7 +440,7 @@ def node_candidates(
         for candidate in candidates:
             if not isinstance(candidate, ValidatedCandidate):
                 raise ValueError("CandidateBuilder returned a non-validated candidate")
-            observed_at = _parse_snapshot_timestamp(candidate.provenance.snapshot_timestamp)
+            observed_at = _parse_snapshot_timestamp(candidate.provenance.snapshot_timestamp, clock())
             _assert_candidate_market_data(candidate)
             if evidence_symbol and candidate.provenance.underlying_symbol != evidence_symbol:
                 raise ValueError(
@@ -1200,6 +1210,7 @@ def node_persist(
     state: CycleState,
     *,
     persistence,  # CyclePersistence
+    clock=_utc_now,
 ) -> CycleState:
     """Persist the final, account-scoped cycle outcome without execution side effects."""
     try:
@@ -1207,7 +1218,7 @@ def node_persist(
             deep=True,
             update={
                 "phase": CyclePhase.FAILED if state.is_failure() else CyclePhase.COMPLETE,
-                "completed_at": datetime.now(timezone.utc),
+                "completed_at": clock(),
                 "persisted": True,
                 "persist_error": "",
             },

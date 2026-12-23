@@ -560,7 +560,7 @@ class TestMaxLossCalculationRegression:
         """
         _compute_max_loss_from_legs() computes from actual strikes/quantities.
         Single short put spread (555/545, qty=50): spread_width=$10 × $100 × 50 = $50,000
-        minus net credit of (2.005 - 0.0505) × 50 = $97.725 → $49,902.275 per side.
+        minus the net credit of (2.005 - 0.0505) × $100 × 50 = $9,772.50 → $40,227.50.
         """
         short_leg = make_leg(
             symbol="XSP241205P00555000",
@@ -589,8 +589,8 @@ class TestMaxLossCalculationRegression:
             side=TradeSide.SHORT_PUT_SPREAD,
         )
         computed = risk_manager._compute_max_loss_from_legs(spread)
-        # (10 × 100 × 50) - ((2.005-0.0505) × 50) = 50,000 - 97.725 = 49,902.275
-        assert 49_800 < computed < 50_100
+        # (10 - (2.005 - 0.0505)) × 100 × 50
+        assert computed == pytest.approx(40_227.50)
         assert computed != 1.0  # not the wrong LLM-supplied value
 
     def test_max_loss_uses_computed_not_llm_supplied(self, risk_manager):

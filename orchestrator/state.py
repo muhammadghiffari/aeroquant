@@ -173,8 +173,8 @@ class CandidateProvenance(BaseModel):
 
     model_config = {"extra": "forbid"}
 
-    source: Literal["alpaca_options_chain"]
-    data_tier: Literal["indicative", "opra"]
+    source: Literal["alpaca_options_chain", "generated"]
+    data_tier: Literal["indicative", "opra", "generated"]
     underlying_symbol: str = Field(min_length=1)
     snapshot_timestamp: datetime
     contract_snapshot_id: str = Field(min_length=1)

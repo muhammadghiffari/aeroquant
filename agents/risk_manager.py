@@ -36,12 +36,16 @@ daily P&L) lives in a RiskState record managed by the orchestrator/checkpointer.
 from __future__ import annotations
 
 import logging
+import math
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from enum import Enum
 from typing import Literal
 
 from pydantic import BaseModel, Field
+
+from data_engine.market_time import last_trading_moment
 
 logger = logging.getLogger("aeroquant.risk_manager")
 
@@ -262,6 +266,16 @@ class TradeProposal(BaseModel):
         return errors
 
 
+class RiskCheck(BaseModel):
+    """One rule with the number it saw and the limit it was held against."""
+    name: str
+    rule: str = Field(description="Machine-readable rule identifier")
+    value: str
+    limit: str
+    passed: bool
+    reason: str = Field(default="", description="Why it failed; empty if it passed")
+
+
 class RiskDecision(BaseModel):
     """
     Risk Manager output — the authoritative verdict on a TradeProposal.
@@ -287,6 +301,11 @@ class RiskDecision(BaseModel):
     rule_names: list[str] = Field(
         default_factory=list,
         description="Machine-readable rule identifiers violated"
+    )
+
+    checks: list[RiskCheck] = Field(
+        default_factory=list,
+        description="Every rule that ran, passed or failed"
     )
 
     # If approved — also produce the OrderIntent
@@ -421,6 +440,17 @@ class LegIntent(BaseModel):
 # Risk Manager
 # ---------------------------------------------------------------------------
 
+def _check(name: str, rule: str, value: str, limit: str, passed: bool, reason: str) -> RiskCheck:
+    return RiskCheck(
+        name=name, rule=rule, value=value, limit=limit, passed=passed, reason="" if passed else reason
+    )
+
+
+def _limit_price(leg: LegSpec) -> float:
+    """The worst price the order accepts: 5% below the bid, or 5% above the ask."""
+    return leg.bid_price * 0.95 if leg.is_short else leg.ask_price * 1.05
+
+
 @dataclass
 class RiskParams:
     """
@@ -430,7 +460,7 @@ class RiskParams:
 
     # Position sizing
     max_loss_pct: float = 0.02  # Max loss ≤ 2% of buying power per trade
-    min_loss_pct: float = 0.003  # Minimum trade size: 0.3% (reject micro-trades)
+    min_loss_pct: float = 0.003  # Not enforced
 
     # Exposure
     max_exposure_pct: float = 0.60  # Max 60% of buying power deployed at once
@@ -449,6 +479,9 @@ class RiskParams:
     # TP / SL
     tp_frac: float = 0.50  # 50% of max credit
     sl_frac: float = 1.25  # 125% of initial credit (exit at loss)
+
+    # Quotes older than this may not lead to an order
+    max_quote_age: timedelta = timedelta(minutes=5)
 
     # Kill switches
     max_consecutive_rejections: int = 5  # Halt after 5 consecutive rejections
@@ -469,8 +502,13 @@ class RiskManager:
     No LLM in this class. No trading API calls.
     """
 
-    def __init__(self, params: RiskParams | None = None) -> None:
+    def __init__(
+        self,
+        params: RiskParams | None = None,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
         self.params = params or RiskParams()
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
 
     def evaluate(
         self,
@@ -511,238 +549,156 @@ class RiskManager:
                 rule_names=["STRUCTURAL_VALIDATION"],
             )
 
-        # --- Run all rule checks, collect failures ---
-        reasons: list[str] = []
-        rule_names: list[str] = []
+        now = self._clock()
+        checks = [
+            self._check_defined_risk(proposal),
+            self._check_dte(proposal),
+            self._check_max_loss(proposal),
+            self._check_liquidity(proposal),
+            self._check_exposure(proposal),
+            self._check_position_count(proposal),
+            self._check_daily_pnl(proposal),
+            self._check_weekly_pnl(proposal),
+            self._check_kill_switch(proposal),
+            self._check_quote_age(proposal, now),
+        ]
+        failed = [check for check in checks if not check.passed]
+        if not proposal.iv_high_regime:
+            logger.info("iv_regime_advisory proposal=%s iv_high_regime=False", proposal.proposal_id)
 
-        self._check_spread_structure(proposal, reasons, rule_names)
-        self._check_dte(proposal, reasons, rule_names)
-        self._check_max_loss(proposal, reasons, rule_names)
-        self._check_liquidity(proposal, reasons, rule_names)
-        self._check_exposure(proposal, reasons, rule_names)
-        self._check_position_count(proposal, reasons, rule_names)
-        self._check_daily_pnl(proposal, reasons, rule_names)
-        self._check_weekly_pnl(proposal, reasons, rule_names)
-        self._check_kill_switch(proposal, reasons, rule_names)
-        self._check_iv_regime(proposal, reasons, rule_names)
-
-        if reasons:
-            return RiskDecision(
-                proposal_id=proposal.proposal_id,
-                decision=RiskStatus.REJECTED,
-                reasons=reasons,
-                rule_names=rule_names,
-            )
-
-        # --- APPROVED ---
-        order_intent = self._build_order_intent(proposal)
         return RiskDecision(
             proposal_id=proposal.proposal_id,
-            decision=RiskStatus.APPROVED,
-            order_intent=order_intent,
+            decision=RiskStatus.REJECTED if failed else RiskStatus.APPROVED,
+            timestamp=now,
+            reasons=[check.reason for check in failed],
+            rule_names=[check.rule for check in failed],
+            checks=checks,
+            order_intent=None if failed else self._build_order_intent(proposal, now),
         )
 
     # -------------------------------------------------------------------------
-    # Rule checks — each sets reasons + rule_names on failure, never raises
+    # Rule checks — each returns the number it saw, its limit and the verdict
     # -------------------------------------------------------------------------
 
-    def _check_spread_structure(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §3: defined-risk spread only. No naked short legs."""
-        spread = p.spread
-        if spread.all_short:
-            reasons.append("Naked short options are forbidden — must be a defined-risk spread")
-            rules.append("DEFINED_RISK_SPREAD")
-
-    def _check_dte(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: DTE 1–5; reject 0DTE."""
-        dte = p.spread.dte
-        if dte == 0:
-            reasons.append(f"0DTE is forbidden (extreme intraday gamma risk). DTE={dte}")
-            rules.append("DTE_ZERO_FORBIDDEN")
-        elif dte < self.params.dte_min:
-            reasons.append(f"DTE {dte} below minimum {self.params.dte_min} days")
-            rules.append("DTE_TOO_SHORT")
-        elif dte > self.params.dte_max:
-            reasons.append(f"DTE {dte} exceeds maximum {self.params.dte_max} days")
-            rules.append("DTE_TOO_LONG")
-
-    def _compute_max_loss_from_legs(self, spread: SpreadSpec) -> float:
-        """
-        Compute total max loss deterministically from the actual spread structure.
-
-        PRD §8: "Max loss computed exactly from width − net credit. Risk is calculated, never assumed."
-        This method is the authoritative calculation. It uses the actual leg strikes and
-        quantities, not the LLM-supplied spread.max_loss field.
-
-        Iron Condor structure:
-          Put side:  short put (higher strike) - long put (lower strike)
-          Call side: short call (lower strike) - long call (higher strike)
-          Each side is an independent short vertical spread.
-
-        Formula per side:
-          spread_width = |short_strike - long_strike|
-          credit_received = short_mid × qty - long_mid × qty
-          max_loss_per_side = (spread_width × 100 × qty) - credit_received
-
-        Total max loss = sum of max_loss per side.
-        """
-        # Separate legs by option type
-        put_legs  = [leg for leg in spread.legs if leg.option_type == "put"]
-        call_legs = [leg for leg in spread.legs if leg.option_type == "call"]
-
-        def compute_one_side(option_legs: list[LegSpec]) -> float:
-            """Compute max loss for one side of the Iron Condor."""
-            if not option_legs:
-                return 0.0
-            shorts = [leg for leg in option_legs if leg.is_short]
-            longs  = [leg for leg in option_legs if not leg.is_short]
-            if not shorts or not longs:
-                return 0.0
-
-            # Spread width: absolute difference between short and long strike
-            short_strike = shorts[0].strike
-            long_strike  = longs[0].strike
-            spread_width = abs(short_strike - long_strike)  # e.g., 555 - 545 = 10.0
-
-            # Quantity is determined by the short legs (that's our defined-risk exposure)
-            qty = shorts[0].quantity
-
-            # Net credit = short premium received - long premium paid (per contract)
-            short_credit_per_contract = sum(leg.mid_price * leg.quantity for leg in shorts) / qty
-            long_debit_per_contract  = sum(leg.mid_price * leg.quantity for leg in longs)  / qty
-            net_credit = short_credit_per_contract - long_debit_per_contract
-
-            # Max loss = (spread_width × $100 × qty) - (net_credit × qty)
-            # spread_width × $100 = dollar width per contract (e.g., 10pt × $100 = $1,000)
-            max_loss = (spread_width * 100.0 * qty) - (net_credit * qty)
-            return max_loss
-
-        total = compute_one_side(put_legs) + compute_one_side(call_legs)
-        return float(total)
-
-    def _check_max_loss(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """
-        PRD §8: max loss per trade ≤ max_loss_pct of buying power.
-        Max loss is computed deterministically from actual leg strikes and quantities.
-        The LLM-supplied spread.max_loss is compared against the computed value —
-        significant discrepancy (>5%) is logged as a warning.
-        """
-        computed_max_loss = self._compute_max_loss_from_legs(p.spread)
-        llm_supplied_max_loss = p.spread.max_loss
-
-        # Flag if LLM-supplied value diverges significantly from our computation
-        if llm_supplied_max_loss > 0 and computed_max_loss > 0:
-            discrepancy = abs(computed_max_loss - llm_supplied_max_loss) / computed_max_loss
-            if discrepancy > 0.05:
-                pct_str = f"{discrepancy * 100:.1f}%"
-                logger.warning(
-                    "max_loss_discrepancy proposal=%s computed=%.2f supplied=%.2f pct=%s",
-                    p.proposal_id, computed_max_loss, llm_supplied_max_loss, pct_str
-                )
-
-        # Use the computed value as authoritative
-        max_loss = computed_max_loss
-        max_loss_dollar = p.account_buying_power * self.params.max_loss_pct
-
-        if max_loss > max_loss_dollar:
-            reasons.append(
-                f"Max loss ${max_loss:.2f} exceeds ${max_loss_dollar:.2f} "
-                f"({self.params.max_loss_pct:.1%} of buying power). "
-                f"Reduce position size or widen/shorten strikes."
-            )
-            rules.append("MAX_LOSS_EXCEEDED")
-
-    def _check_liquidity(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: bid-ask spread capped as % of mid."""
+    def _check_defined_risk(self, p: TradeProposal) -> RiskCheck:
+        """Every short contract needs a long one of the same kind and expiry."""
+        balance: dict[tuple[str, datetime], int] = {}
         for leg in p.spread.legs:
-            if leg.mid_price <= 0:
-                reasons.append(f"Leg {leg.symbol}: mid_price is zero or negative ({leg.mid_price})")
-                rules.append("INVALID_PRICE")
-                continue
-            spread_pct = leg.spread / leg.mid_price
-            if spread_pct > self.params.max_spread_pct:
-                reasons.append(
-                    f"Leg {leg.symbol}: bid-ask spread {spread_pct:.1%} exceeds "
-                    f"{self.params.max_spread_pct:.1%} of mid (bid={leg.bid_price}, "
-                    f"ask={leg.ask_price}, mid={leg.mid_price:.4f}). "
-                    f"Low liquidity — slippage risk."
-                )
-                rules.append("LIQUIDITY_INSUFFICIENT")
-                break  # One failure is enough
+            key = (leg.option_type, leg.expiration)
+            balance[key] = balance.get(key, 0) + (-leg.quantity if leg.is_short else leg.quantity)
+        uncovered = -sum(quantity for quantity in balance.values() if quantity < 0)
+        return _check(
+            "Short contracts without cover", "DEFINED_RISK_SPREAD", str(uncovered), "0",
+            uncovered == 0,
+            f"{uncovered} short contract(s) have no long contract of the same kind and expiry",
+        )
 
-    def _check_exposure(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: current + new trade exposure ≤ max_exposure_pct of buying power."""
-        total_exposure = p.current_exposure_pct + p.new_trade_exposure_pct
-        if total_exposure > self.params.max_exposure_pct:
-            reasons.append(
-                f"Total exposure {total_exposure:.1%} "
-                f"(current {p.current_exposure_pct:.1%} + new trade {p.new_trade_exposure_pct:.1%}) "
-                f"exceeds {self.params.max_exposure_pct:.0%} limit."
-            )
-            rules.append("MAX_EXPOSURE_EXCEEDED")
+    def _check_dte(self, p: TradeProposal) -> RiskCheck:
+        dte, low, high = p.spread.dte, self.params.dte_min, self.params.dte_max
+        rule = "DTE_ZERO_FORBIDDEN" if dte == 0 else "DTE_TOO_SHORT" if dte < low else "DTE_TOO_LONG"
+        return _check(
+            "Days to expiry", rule, str(dte), f"{low} to {high}", low <= dte <= high,
+            f"{dte} days to expiry is outside {low} to {high}",
+        )
 
-    def _check_position_count(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: max 6 concurrent positions."""
-        if p.open_positions >= self.params.max_concurrent_positions:
-            reasons.append(
-                f"Already at max concurrent positions ({p.open_positions}). "
-                f"New entry rejected until a position closes."
-            )
-            rules.append("MAX_POSITIONS_EXCEEDED")
-
-    def _check_daily_pnl(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: halt new entries at -3% daily realized P&L."""
-        if p.daily_realized_pnl_pct <= self.params.daily_pnl_halt_threshold_pct:
-            reasons.append(
-                f"Daily realized P&L {p.daily_realized_pnl_pct:.2%} has breached "
-                f"the -{self.params.daily_pnl_halt_threshold_pct:.0%} halt threshold. "
-                f"No new entries until P&L recovers."
-            )
-            rules.append("DAILY_PNL_HALT")
-
-    def _check_weekly_pnl(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: emergency stop at -5% weekly."""
-        if p.week_realized_pnl_pct <= self.params.weekly_pnl_halt_threshold_pct:
-            reasons.append(
-                f"Weekly realized P&L {p.week_realized_pnl_pct:.2%} has breached "
-                f"the -{self.params.weekly_pnl_halt_threshold_pct:.0%} emergency stop. "
-                f"ALL trading halted."
-            )
-            rules.append("WEEKLY_PNL_EMERGENCY_STOP")
-
-    def _check_kill_switch(self, p: TradeProposal, reasons: list, rules: list) -> None:
-        """PRD §8: halt after 5 consecutive Risk Manager rejections."""
-        if p.consecutive_rejections >= self.params.max_consecutive_rejections:
-            reasons.append(
-                f"Consecutive rejection count {p.consecutive_rejections} >= "
-                f"{self.params.max_consecutive_rejections}. Kill switch triggered. "
-                f"No new entries this session."
-            )
-            rules.append("CONSECUTIVE_REJECTION_KILL_SWITCH")
-
-    def _check_iv_regime(self, p: TradeProposal, reasons: list, rules: list) -> None:
+    def _compute_max_loss_from_legs(
+        self,
+        spread: SpreadSpec,
+        price: Callable[[LegSpec], float] = lambda leg: leg.mid_price,
+    ) -> float:
         """
-        PRD §5.1 / §8: IV Rank >60 is the "strongest mandate" to authorize short-premium.
-        This is a SOFT gate — if IV Rank/Percentile are both below threshold, the trade
-        is still allowed but flagged. The PRD says "treat as low-confidence until 10+
-        trading sessions exist" — we don't reject on this, we just log it.
-        The hard entry filter is DTE, max_loss, liquidity, exposure.
+        The most this spread can lose at expiry, in dollars, from its own legs.
+
+        The value at expiry is a straight line between strikes, so its lowest point is at
+        zero or at a strike. For an iron condor this gives
+        (widest side - net credit) x 100 x contracts. Uncovered short calls have no limit.
         """
-        # IV regime is advisory — not a hard rejection criterion
-        # The PRD §5.1 language "low-confidence" means agents should weight the signal
-        # differently, not that the Risk Gate must reject. We log and continue.
-        if not p.iv_high_regime:
-            logger.info(
-                "iv_regime_advisory proposal=%s iv_high_regime=False — "
-                "short-premium rationale is weaker. Proceeding with risk checks only.",
-                p.proposal_id
+        def signed(leg: LegSpec) -> int:
+            return -leg.quantity if leg.is_short else leg.quantity
+
+        def value_at(spot: float) -> float:
+            return sum(
+                signed(leg) * max(0.0, leg.strike - spot if leg.option_type == "put" else spot - leg.strike)
+                for leg in spread.legs
             )
+
+        if sum(signed(leg) for leg in spread.legs if leg.option_type == "call") < 0:
+            return math.inf
+        worst_value = min(value_at(spot) for spot in [0.0, *(leg.strike for leg in spread.legs)])
+        net_credit = -sum(signed(leg) * price(leg) for leg in spread.legs)
+        return max(0.0, -(worst_value + net_credit) * 100.0)
+
+    def _check_max_loss(self, p: TradeProposal) -> RiskCheck:
+        """The supplied spread.max_loss is ignored; the worst price the order accepts is used."""
+        loss = self._compute_max_loss_from_legs(p.spread, price=_limit_price)
+        limit = p.account_buying_power * self.params.max_loss_pct
+        return _check(
+            "Maximum loss", "MAX_LOSS_EXCEEDED", f"${loss:,.2f}", f"at most ${limit:,.2f}", loss <= limit,
+            f"Maximum loss ${loss:,.2f} is over ${limit:,.2f} "
+            f"({self.params.max_loss_pct:.1%} of buying power)",
+        )
+
+    def _check_liquidity(self, p: TradeProposal) -> RiskCheck:
+        """The leg with the widest bid-ask spread decides."""
+        limit = self.params.max_spread_pct
+        worst = max(p.spread.legs, key=lambda leg: leg.spread_pct)
+        return _check(
+            "Widest bid-ask spread",
+            "LIQUIDITY_INSUFFICIENT" if worst.mid_price > 0 else "INVALID_PRICE",
+            f"{worst.spread_pct:.1%}", f"at most {limit:.1%}", worst.spread_pct <= limit,
+            f"{worst.symbol}: bid-ask spread is {worst.spread_pct:.1%} of the price, over {limit:.1%} "
+            f"(bid {worst.bid_price}, ask {worst.ask_price})",
+        )
+
+    def _check_exposure(self, p: TradeProposal) -> RiskCheck:
+        total, limit = p.current_exposure_pct + p.new_trade_exposure_pct, self.params.max_exposure_pct
+        return _check(
+            "Total exposure", "MAX_EXPOSURE_EXCEEDED", f"{total:.1%}", f"at most {limit:.0%}", total <= limit,
+            f"Total exposure {total:.1%} (now {p.current_exposure_pct:.1%}, "
+            f"this trade {p.new_trade_exposure_pct:.1%}) is over {limit:.0%}",
+        )
+
+    def _check_position_count(self, p: TradeProposal) -> RiskCheck:
+        limit = self.params.max_concurrent_positions
+        return _check(
+            "Open positions", "MAX_POSITIONS_EXCEEDED", str(p.open_positions), f"fewer than {limit}",
+            p.open_positions < limit, f"{p.open_positions} positions are open already; the limit is {limit}",
+        )
+
+    def _check_daily_pnl(self, p: TradeProposal) -> RiskCheck:
+        value, limit = p.daily_realized_pnl_pct, self.params.daily_pnl_halt_threshold_pct
+        return _check(
+            "Result today", "DAILY_PNL_HALT", f"{value:.2%}", f"above {limit:.2%}", value > limit,
+            f"Today's result {value:.2%} has reached the daily loss limit of {limit:.2%}",
+        )
+
+    def _check_weekly_pnl(self, p: TradeProposal) -> RiskCheck:
+        value, limit = p.week_realized_pnl_pct, self.params.weekly_pnl_halt_threshold_pct
+        return _check(
+            "Result this week", "WEEKLY_PNL_EMERGENCY_STOP", f"{value:.2%}", f"above {limit:.2%}", value > limit,
+            f"This week's result {value:.2%} has reached the weekly loss limit of {limit:.2%}",
+        )
+
+    def _check_kill_switch(self, p: TradeProposal) -> RiskCheck:
+        value, limit = p.consecutive_rejections, self.params.max_consecutive_rejections
+        return _check(
+            "Rejections in a row", "CONSECUTIVE_REJECTION_KILL_SWITCH", str(value), f"fewer than {limit}",
+            value < limit, f"{value} rejections in a row; the stop switch is at {limit}",
+        )
+
+    def _check_quote_age(self, p: TradeProposal, now: datetime) -> RiskCheck:
+        age, limit = now - p.timestamp, self.params.max_quote_age
+        return _check(
+            "Age of the quotes", "OLD_DATA", f"{age.total_seconds():.0f} s",
+            f"at most {limit.total_seconds():.0f} s", age <= limit,
+            f"Old data: the quotes are {age.total_seconds():.0f} seconds old",
+        )
 
     # -------------------------------------------------------------------------
     # OrderIntent construction (only on APPROVED)
     # -------------------------------------------------------------------------
 
-    def _build_order_intent(self, proposal: TradeProposal) -> OrderIntent:
+    def _build_order_intent(self, proposal: TradeProposal, now: datetime) -> OrderIntent:
         """Construct an execution-ready OrderIntent from an approved proposal."""
         spread = proposal.spread
         params = self.params
@@ -756,21 +712,12 @@ class RiskManager:
         # For BUY legs: pad ask UP (higher = more conservative)
         leg_intents = []
         for leg in spread.legs:
-            if leg.action == "SELL":
-                # Adverse side is the bid (we're selling, buyer pays bid)
-                # Pad 5% toward adverse = lower the limit price
-                limit = leg.bid_price * 0.95
-            else:
-                # Adverse side is the ask (we're buying, we pay ask)
-                # Pad 5% toward adverse = raise the limit price
-                limit = leg.ask_price * 1.05
-
             leg_intent = LegIntent(
                 symbol=leg.symbol,
                 action=leg.action,
                 quantity=leg.quantity,
                 order_class="simple",  # TP/SL managed at the spread level, not per-leg bracket
-                limit_price=round(limit, 4),
+                limit_price=round(_limit_price(leg), 4),
                 expiration=leg.expiration,
             )
             leg_intents.append(leg_intent)
@@ -781,7 +728,7 @@ class RiskManager:
             leg.expiration for leg in spread.legs if leg.is_short
         ]
         force_close = (
-            min(short_expirations) if short_expirations else None
+            last_trading_moment(min(short_expirations).date()) if short_expirations else None
         )
 
         return OrderIntent(
@@ -794,7 +741,8 @@ class RiskManager:
             mleg_atomic=True,
             # Execution layer sets the actual order expiry / good_till_canceled.
             # Set to 5 minutes in future so this OrderIntent is never invalid at submission.
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
+            approved_at=now,
+            expires_at=now + timedelta(minutes=5),
             force_close_deadline=force_close,
             idempotency_key=f"intent-{proposal.proposal_id}",
         )

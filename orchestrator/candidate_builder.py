@@ -28,6 +28,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
+from data_engine.market_time import market_date
 from data_engine.options_pricing import (
     SHORT_PUT_DELTA_TARGET,
     SHORT_CALL_DELTA_TARGET,
@@ -55,7 +56,8 @@ ATM_BAND = 0.02   # 2% either side of spot
 
 # Source snapshots older than this cannot safely generate executable proposals.
 MAX_QUOTE_AGE = timedelta(minutes=5)
-SUPPORTED_DATA_TIERS = frozenset({"indicative", "opra"})
+SUPPORTED_SOURCES = frozenset({"alpaca_options_chain", "generated"})
+SUPPORTED_DATA_TIERS = frozenset({"indicative", "opra", "generated"})
 MAX_SPREAD_PCT = 0.50   # 50% — reject very wide spreads
 
 
@@ -124,6 +126,10 @@ def _same_timestamp(left: datetime, right: datetime) -> bool:
     return left.astimezone(timezone.utc) == right.astimezone(timezone.utc)
 
 
+class NotReady(Exception):
+    """No candidate can be built; the message says why."""
+
+
 class XSPCandidateBuilder(CandidateBuilder):
     """
     Deterministic XSP Iron Condor CandidateBuilder.
@@ -148,6 +154,7 @@ class XSPCandidateBuilder(CandidateBuilder):
             raise ValueError("max_quote_age must be positive")
         self._clock = clock or (lambda: datetime.now(timezone.utc))
         self._max_quote_age = max_quote_age
+        self.reason = ""  # why the last build() gave no candidate
 
     def build(
         self,
@@ -162,9 +169,15 @@ class XSPCandidateBuilder(CandidateBuilder):
             List of ValidatedCandidate objects, or empty list if path is not ready.
             An empty list produces CANDIDATE_NOT_READY in the graph.
         """
+        self.reason = ""
         try:
             return self._build_impl(state, mandate)
+        except NotReady as exc:
+            self.reason = str(exc)
+            logger.info("no candidate cycle=%s: %s", state.cycle_id, exc)
+            return []
         except Exception as exc:
+            self.reason = f"candidate builder error: {exc}"
             logger.warning(
                 "XSPCandidateBuilder error cycle=%s: %s",
                 state.cycle_id,
@@ -175,68 +188,34 @@ class XSPCandidateBuilder(CandidateBuilder):
     def _build_impl(
         self, state: CycleState, mandate: TradingMandate
     ) -> list[ValidatedCandidate]:
-        # ---- Validate required evidence ----
         evidence = state.evidence
         if not evidence:
-            logger.info("XSPCandidateBuilder: no evidence in state cycle=%s", state.cycle_id)
-            return []
-
-        symbol = str(evidence.get("symbol", ""))
-        if symbol != "XSP":
-            logger.info(
-                "XSPCandidateBuilder: symbol=%s != XSP, cycle=%s",
-                symbol,
-                state.cycle_id,
-            )
-            return []
-
+            raise NotReady("there is no evidence")
+        if evidence.get("symbol") != "XSP":
+            raise NotReady(f"only XSP is traded, not {evidence.get('symbol')}")
         spot_price = _finite_number(evidence.get("spot_price"))
         if spot_price is None or spot_price <= 0:
-            logger.info(
-                "XSPCandidateBuilder: invalid spot_price=%s cycle=%s",
-                spot_price,
-                state.cycle_id,
-            )
-            return []
-
+            raise NotReady("the spot price is missing")
         iv_atm = _finite_number(evidence.get("iv_atm"))
         if iv_atm is None or iv_atm <= 0:
-            logger.info(
-                "XSPCandidateBuilder: invalid iv_atm=%s cycle=%s",
-                iv_atm,
-                state.cycle_id,
-            )
-            return []
-
+            raise NotReady("the implied volatility is missing")
         dte = evidence.get("dte")
         if isinstance(dte, bool) or not isinstance(dte, int) or not 1 <= dte <= MAX_DTE:
-            logger.info(
-                "XSPCandidateBuilder: invalid dte=%s cycle=%s",
-                dte,
-                state.cycle_id,
-            )
-            return []
+            raise NotReady(f"no expiry is 1 to {MAX_DTE} days away")
 
-        trading_allowed, _reason = mandate.is_trading_allowed()
+        trading_allowed, reason = mandate.is_trading_allowed()
         if not trading_allowed:
-            return []
-
-        # ---- Check mandate ----
-
-        # Check IV regime from quant_metrics
-        iv_rank = None
-        iv_percentile = None
-        if state.quant_metrics:
-            iv_rank = state.quant_metrics.iv_rank
-            iv_percentile = state.quant_metrics.iv_percentile
-
-        if mandate.iv_regime_required() and (
-            not isinstance(iv_rank, (int, float))
-            or not isinstance(iv_percentile, (int, float))
-            or not math.isfinite(iv_rank) or not math.isfinite(iv_percentile)
-            or iv_rank < 60 or iv_percentile < 60
-        ):
-            return []
+            raise NotReady(reason)
+        if mandate.iv_regime_required():
+            iv_rank = _finite_number(state.quant_metrics.iv_rank) if state.quant_metrics else None
+            iv_percentile = _finite_number(state.quant_metrics.iv_percentile) if state.quant_metrics else None
+            if iv_rank is None or iv_percentile is None:
+                raise NotReady("the volatility rank is missing")
+            if iv_rank < 60 or iv_percentile < 60:
+                raise NotReady(
+                    f"volatility is too low: rank {iv_rank:.0f} and percentile {iv_percentile:.0f}, "
+                    "both must be at least 60"
+                )
 
         # ---- Get options chain ----
         chain_data = evidence.get("options_chain", {})
@@ -255,34 +234,34 @@ class XSPCandidateBuilder(CandidateBuilder):
     ) -> list[ValidatedCandidate]:
         """Build one executable iron condor from one observed chain snapshot only."""
         if not isinstance(chain_data, dict):
-            return []
+            raise NotReady("the option chain is missing")
         if "iron_condor" not in mandate.allowed_sides():
-            return []
+            raise NotReady("iron condors are not allowed now")
 
         source = chain_data.get("source")
         snapshot_id = chain_data.get("snapshot_id")
         data_tier = chain_data.get("data_tier")
         observed_at = _parse_utc_timestamp(chain_data.get("snapshot_timestamp"))
         if (
-            source != "alpaca_options_chain"
+            source not in SUPPORTED_SOURCES
             or not isinstance(snapshot_id, str)
             or not snapshot_id.strip()
             or data_tier not in SUPPORTED_DATA_TIERS
             or observed_at is None
         ):
-            return []
+            raise NotReady("the option chain has no valid source or time")
 
         now = self._clock()
         if now.tzinfo is None:
-            return []
+            raise NotReady("the clock has no time zone")
         now = now.astimezone(timezone.utc)
         quote_age = now - observed_at
         if quote_age < timedelta(seconds=-60) or quote_age > self._max_quote_age:
-            return []
+            raise NotReady(f"old data: the option chain is {quote_age.total_seconds() / 60:.0f} minutes old")
 
         quantity = chain_data.get("quantity")
         if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
-            return []
+            raise NotReady("the contract count is missing")
         put_wing_width = _finite_number(chain_data.get("put_wing_width"))
         call_wing_width = _finite_number(chain_data.get("call_wing_width"))
         if (
@@ -291,7 +270,7 @@ class XSPCandidateBuilder(CandidateBuilder):
             or put_wing_width <= 0
             or call_wing_width <= 0
         ):
-            return []
+            raise NotReady("the wing width is missing")
 
         expirations = chain_data.get("expirations")
         contracts = chain_data.get("contracts")
@@ -300,10 +279,10 @@ class XSPCandidateBuilder(CandidateBuilder):
             or not isinstance(expirations, list)
             or not isinstance(contracts, dict)
         ):
-            return []
+            raise NotReady("the option chain is for another symbol or has no contracts")
         mandate_max_dte = mandate.max_dte()
         if isinstance(mandate_max_dte, bool) or not isinstance(mandate_max_dte, int):
-            return []
+            raise NotReady("the longest allowed expiry is missing")
         selected_expiry = nearest_valid_expiry(
             available_expiries=expirations,
             min_dte=MIN_DTE,
@@ -312,18 +291,18 @@ class XSPCandidateBuilder(CandidateBuilder):
             as_of=observed_at,
         )
         if selected_expiry is None:
-            return []
+            raise NotReady("no expiry is in the allowed range")
         try:
             expiry = datetime.strptime(selected_expiry, "%Y-%m-%d").replace(
                 tzinfo=timezone.utc
             )
         except ValueError:
-            return []
-        actual_dte = (expiry.date() - observed_at.date()).days
+            raise NotReady("the expiry is not a date")
+        actual_dte = (expiry.date() - market_date(observed_at)).days
         if not MIN_DTE <= actual_dte <= min(MAX_DTE, mandate_max_dte):
-            return []
+            raise NotReady("the expiry is out of the allowed range")
         if evidence_dte != actual_dte:
-            return []
+            raise NotReady("the days to expiry in the evidence and in the chain differ")
 
         put_contracts = self._validated_contracts(
             contracts=contracts,
@@ -354,17 +333,17 @@ class XSPCandidateBuilder(CandidateBuilder):
             wing_width=call_wing_width,
         )
         if put_pair is None or call_pair is None:
-            return []
+            raise NotReady("no pair of contracts fits the target delta and the wing width")
         account_context = self._account_context(state.evidence.get("account_context"))
         if account_context is None:
-            return []
+            raise NotReady("the account figures are missing or out of range")
 
         short_put, long_put = put_pair
         short_call, long_call = call_pair
         actual_put_width = short_put["strike"] - long_put["strike"]
         actual_call_width = long_call["strike"] - short_call["strike"]
         if actual_put_width <= 0 or actual_call_width <= 0:
-            return []
+            raise NotReady("the wings are on the wrong side")
         legs = [
             self._leg_from_contract(short_put, "SELL", quantity, expiry),
             self._leg_from_contract(long_put, "BUY", quantity, expiry),
@@ -576,9 +555,8 @@ class XSPCandidateBuilder(CandidateBuilder):
         net_credit = sum(leg.mid_price for leg in short_legs) - sum(
             leg.mid_price for leg in long_legs
         )
-        max_credit = sum(leg.mid_price for leg in short_legs)
         if not math.isfinite(net_credit) or net_credit <= 0:
-            return []
+            raise NotReady("the spread would not bring in a credit")
 
         # Premiums are dollars/share. One XSP contract controls 100 shares, so
         # dollar risk is the wider wing less the total credit, times quantity.
@@ -608,7 +586,7 @@ class XSPCandidateBuilder(CandidateBuilder):
                 legs=legs,
                 dte=dte,
                 net_credit=net_credit,
-                max_credit=max_credit,
+                max_credit=net_credit,  # the most this spread can earn
                 max_loss=max_loss,
                 side=TradeSide.IRON_CONDOR,
             ),

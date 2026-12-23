@@ -14,13 +14,14 @@ ARCHITECTURE (PRD §5.4 / CLAUDE.md):
 from __future__ import annotations
 
 import logging
-import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING
+
+from data_engine.options_pricing import parse_occ_symbol
 
 if TYPE_CHECKING:
     from alpaca.trading.requests import OrderRequest
@@ -335,13 +336,11 @@ class AlpacaConcreteBroker(AlpacaBroker):
 
 def _parse_occ_option_symbol(symbol: str) -> tuple[datetime | None, float | None, str | None]:
     """Parse Alpaca's OCC option symbol into scheduler metadata when applicable."""
-    match = re.fullmatch(r"[A-Z]+(\d{6})([CP])(\d{8})", symbol)
-    if match is None:
+    parsed = parse_occ_symbol(symbol)
+    if parsed is None:
         return None, None, None
-    expiry = datetime.strptime(match.group(1), "%y%m%d").replace(tzinfo=timezone.utc)
-    position_type = "call" if match.group(2) == "C" else "put"
-    strike = int(match.group(3)) / 1000
-    return expiry, strike, position_type
+    expiry, position_type, strike = parsed
+    return datetime(expiry.year, expiry.month, expiry.day, tzinfo=timezone.utc), strike, position_type
 
 
 def _http_status_code(exc: Exception) -> int | None:

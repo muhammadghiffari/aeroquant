@@ -9,7 +9,7 @@ Cabang lokal `final/end-to-end`. Belum di-push, belum ada pull request.
 - Program yang mati di tengah jalan bisa dilanjutkan tanpa mengirim order dua kali.
 - Posisi ditutup sebelum kedaluwarsa, juga kalau semua model gagal menjawab.
 - 6 serangan lewat berita tidak menghasilkan satu order pun.
-- Bukti: @COUNT@ test lulus dan `ruff check .` bersih, dari clone baru dengan Python 3.11.
+- Bukti: 450 test lulus dan `ruff check .` bersih, dari clone baru dengan Python 3.11.
 - Pemeriksa terpisah menemukan 6 masalah penting, terutama pada penutupan posisi. Semuanya sudah diperbaiki.
 
 ## Yang belum

@@ -266,7 +266,7 @@ def make_iron_condor_proposal(
     expiration = expiry_in(dte, now)
 
     short_put = make_leg(
-        symbol="XSP241205P00555000",
+        symbol=f"XSP{expiration:%y%m%d}P00555000",
         action="SELL",
         quantity=1,
         strike=555.0,
@@ -276,7 +276,7 @@ def make_iron_condor_proposal(
         ask=2.01,
     )
     long_put = make_leg(
-        symbol="XSP241205P00545000",
+        symbol=f"XSP{expiration:%y%m%d}P00545000",
         action="BUY",
         quantity=1,
         strike=545.0,
@@ -286,7 +286,7 @@ def make_iron_condor_proposal(
         ask=0.051,
     )
     short_call = make_leg(
-        symbol="XSP241205C00605000",
+        symbol=f"XSP{expiration:%y%m%d}C00605000",
         action="SELL",
         quantity=1,
         strike=605.0,
@@ -296,7 +296,7 @@ def make_iron_condor_proposal(
         ask=2.01,
     )
     long_call = make_leg(
-        symbol="XSP241205C00615000",
+        symbol=f"XSP{expiration:%y%m%d}C00615000",
         action="BUY",
         quantity=1,
         strike=615.0,

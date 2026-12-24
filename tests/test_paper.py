@@ -1,7 +1,9 @@
 """The paper account from start to end: the real SDK, with made-up answers in the form Alpaca uses."""
 
 import json
+import logging
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -286,5 +288,60 @@ def test_an_order_without_a_saved_cycle_gets_no_report(start, tmp_path, capsys):
     _, code, orders = start(alpaca=alpaca, command=WATCH)
     out, err = capsys.readouterr()
     assert [(o.cycle_id, o.status) for o in orders] == [("none", "filled")]
-    assert (code, out, err) == (0, "Nothing is open any more.\n", "")
+    lines = out.splitlines()
+    assert (code, err, lines[-1]) == (0, "", "Nothing is open any more.")
+    assert "Not opened by this program" in lines[0] and "Closing order (forced close): filled" in lines[1]
+    alpaca.held.clear()
+    alpaca.now += timedelta(minutes=1)
+    start(alpaca=alpaca, command=WATCH)  # a later run does not repeat them
+    assert capsys.readouterr().out == "Nothing is open any more.\n"
     assert not list(tmp_path.rglob("report-*.html"))
+
+
+@contextmanager
+def logging_of_the_command():
+    """Without the handlers of pytest, the command sets up its own and writes to the screen."""
+    root = logging.getLogger()
+    handlers, level = root.handlers[:], root.level
+    root.handlers[:] = []
+    try:
+        yield
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+def between(monkeypatch, alpaca, begin, end, path, change):
+    """Until `end`, the answers to `path` are changed."""
+    real = alpaca.answer
+
+    def answer(method, asked, params, body):
+        status, data = real(method, asked, params, body)
+        if asked == path and begin <= alpaca.now < end:
+            change(data)
+        return status, data
+    monkeypatch.setattr(alpaca, "answer", answer)
+
+
+@pytest.mark.parametrize(("path", "change", "why"), [
+    ("/clock", lambda clock: clock.update(is_open=False), "Alpaca says that the market is closed"),
+    ("/positions", lambda positions: positions[-1].update(current_price=None), "No price for XSP"),
+])
+def test_the_command_shows_a_forced_close_that_cannot_be_sent(start, left_open, monkeypatch, capsys, path, change, why):
+    begin, end = datetime(2026, 10, 8, 19, tzinfo=timezone.utc), datetime(2026, 10, 9, 17, tzinfo=timezone.utc)
+    between(monkeypatch, left_open, begin, end, path, change)
+    with logging_of_the_command():
+        _, code, orders = start(alpaca=left_open, command=WATCH)
+    shown = [line for line in capsys.readouterr().err.splitlines() if "by hand in Alpaca" in line]
+    assert len(shown) == 2 and all(line.startswith("ERROR") and why in line for line in shown)
+    assert "8 October" in shown[0] and "9 October" in shown[1]
+    assert code == 0 and orders[-1].reason == "forced_close" and not any(left_open.held.values())
+
+
+def test_the_same_command_after_the_order_was_filled_does_not_say_it_was_not_sent(start, left_open, tmp_path, monkeypatch):
+    evening = datetime(2026, 10, 6, 20, tzinfo=timezone.utc)
+    between(monkeypatch, left_open, left_open.now, evening, "/clock", lambda clock: clock.update(is_open=False))
+    _, outcome, orders = start(alpaca=left_open)
+    events = SqliteCyclePersistence(tmp_path / "state" / "cycles.db").events("PA1", outcome.cycle.cycle_id)
+    assert [o.purpose for o in orders] == ["open", "close"]
+    assert not [e["text"] for e in events if "not sent" in e["text"]]

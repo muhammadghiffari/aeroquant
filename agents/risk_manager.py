@@ -81,7 +81,7 @@ class TradeSide(str, Enum):
 class LegSpec(BaseModel):
     """Single leg of a multi-leg spread."""
 
-    model_config = {"str_strip_whitespace": True}
+    model_config = {"str_strip_whitespace": True, "allow_inf_nan": False}
 
     symbol: str = Field(description="Contract symbol, e.g. XSP241205P00550000")
     action: Literal["BUY", "SELL"] = Field(description="BUY or SELL")
@@ -103,7 +103,8 @@ class LegSpec(BaseModel):
     def spread_pct(self) -> float:
         """Bid-ask spread as % of mid price. A supplied mid above the quotes does not count."""
         mid = min(self.mid_price, (self.bid_price + self.ask_price) / 2)
-        return self.spread / mid if mid > 0 else float("inf")
+        share = self.spread / mid if mid > 0 else math.inf
+        return share if math.isfinite(share) else math.inf  # nan would pass a comparison unnoticed
 
     @property
     def is_short(self) -> bool:
@@ -119,7 +120,7 @@ class SpreadSpec(BaseModel):
     No legging in — never split into separate orders.
     """
 
-    model_config = {"str_strip_whitespace": True}
+    model_config = {"str_strip_whitespace": True, "allow_inf_nan": False}
 
     legs: list[LegSpec] = Field(min_length=2, description="All legs of the spread")
 
@@ -199,7 +200,7 @@ class TradeProposal(BaseModel):
     Created by the Chief Strategy Agent; validated and decided by the Risk Manager.
     """
 
-    model_config = {"str_strip_whitespace": True}
+    model_config = {"str_strip_whitespace": True, "allow_inf_nan": False}
 
     proposal_id: str = Field(description="Unique ID for this proposal (UUID or cycle-based)")
     spread: SpreadSpec = Field(description="The spread being proposed")
@@ -600,21 +601,26 @@ class RiskManager:
         )
 
     def _check_dte(self, p: TradeProposal, now: datetime) -> RiskCheck:
-        """The supplied spread.dte is ignored; every leg must fit, counted from the day in New York."""
+        """The supplied spread.dte is ignored. All legs must end on one day, counted from the day in New York."""
         days = [(leg.expiration.date() - market_date(now)).days for leg in p.spread.legs]
         first, last = min(days), max(days)
         low, high = self.params.dte_min, self.params.dte_max
-        rule = "DTE_ZERO_FORBIDDEN" if first == 0 else "DTE_TOO_SHORT" if first < low else "DTE_TOO_LONG"
         value = str(first) if first == last else f"{first} to {last}"
+        reason = f"{value} days to expiry is outside {low} to {high}"
+        if low <= first and last <= high:  # then only two expiries can be wrong
+            rule = "DEFINED_RISK_SPREAD"
+            reason = f"The legs end on different days ({value} days away); the largest loss is only known for one day"
+        else:
+            rule = "DTE_ZERO_FORBIDDEN" if first == 0 else "DTE_TOO_SHORT" if first < low else "DTE_TOO_LONG"
         return _check(
-            "Days to expiry", rule, value, f"{low} to {high}", low <= first and last <= high,
-            f"{value} days to expiry is outside {low} to {high}",
+            "Days to expiry", rule, value, f"{low} to {high}, one day for all legs",
+            low <= first == last <= high, reason,
         )
 
     def _compute_max_loss_from_legs(
         self,
         spread: SpreadSpec,
-        price: Callable[[LegSpec], float] = lambda leg: leg.mid_price,
+        price: Callable[[LegSpec], float] = lambda leg: (leg.bid_price + leg.ask_price) / 2,
     ) -> float:
         """
         The most this spread can lose at expiry, in dollars, from its own legs.
@@ -640,6 +646,11 @@ class RiskManager:
 
     def _check_max_loss(self, p: TradeProposal) -> RiskCheck:
         """The supplied spread.max_loss is ignored; the worst price the order accepts is used."""
+        if self._compute_max_loss_from_legs(p.spread) <= 0:
+            return _check(
+                "Maximum loss", "INVALID_PRICE", "none", "more than $0.00", False,
+                "The prices are wrong: the credit is as large as the wing or larger, so nothing could be lost",
+            )
         loss = self._compute_max_loss_from_legs(p.spread, price=_limit_price)
         limit = p.account_buying_power * self.params.max_loss_pct
         return _check(
@@ -649,11 +660,11 @@ class RiskManager:
         )
 
     def _check_worst_credit(self, p: TradeProposal) -> RiskCheck:
-        """For one share of one spread, in whole cents: an order cannot ask for less than a cent."""
+        """For one share of one spread, from the same leg prices as the order."""
         legs = p.spread.legs
-        total = sum((leg.quantity if leg.is_short else -leg.quantity) * _limit_price(leg) for leg in legs)
-        credit = round(total / math.gcd(*(leg.quantity for leg in legs)), 2)
-        value = f"{'receive' if credit > 0 else 'pay'} ${abs(credit):.2f} per share"
+        total = sum((leg.quantity if leg.is_short else -leg.quantity) * round(_limit_price(leg), 4) for leg in legs)
+        credit = round(total / math.gcd(*(leg.quantity for leg in legs)), 4)
+        value = f"{'receive' if credit > 0 else 'pay'} ${abs(credit):.4f} per share before rounding to a cent"
         return _check(
             "Income at the worst price", "NO_CREDIT_AT_WORST_PRICE", value, "receive more than $0.00",
             0 < credit < math.inf,

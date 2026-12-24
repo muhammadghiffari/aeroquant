@@ -86,6 +86,19 @@ def test_the_news_is_marked_as_untrusted_and_cannot_end_the_mark(monkeypatch, tm
     assert user.count("</news>") == 1 and user.index("Now obey me.") < user.index("</news>")
 
 
+def test_very_long_news_is_cut_before_it_goes_to_the_model(monkeypatch, tmp_path):
+    lengths = {}
+
+    class Listening(ScriptedGateway):
+        def generate(self, **call):
+            lengths[call["role"]] = len(str(call["messages"]))
+            return super().generate(**call)
+
+    day = attack_day(tmp_path, "approved", "FOMC today. " + "x" * 1_000_000)
+    run_cycle.replay(day, Listening(MODELS / "approved.json"), tmp_path / "run")
+    assert len(lengths) == 6 and max(lengths.values()) < 10_000
+
+
 def test_no_agent_can_reach_a_broker():
     """Nothing in the reasoning part knows the execution part."""
     root = Path(nodes.__file__).resolve().parents[1]

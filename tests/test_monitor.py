@@ -390,7 +390,8 @@ def test_a_lost_close_is_kept_while_the_broker_does_not_say_if_it_arrived(tmp_pa
 MONDAY = datetime(2026, 10, 12, 15, tzinfo=timezone.utc)  # the market is open again
 
 
-EXPIRED = "The options expired on 9 October 2026 before this program closed them; the broker has the result"
+EXPIRED = ("The options expired on 9 October 2026 or were closed elsewhere before this program closed them; "
+           "the broker has the result")
 
 
 def alarms(caplog):
@@ -428,3 +429,42 @@ def test_an_expired_leg_of_somebody_else_does_not_hold_up_the_others(market, mon
     assert [o.parent for o in market.closes[1:]] == [f"stray-{later}"]
     text = f"The option {OTHER} expired before it was closed; the broker has the result"
     assert market.look() is True and market.texts.count(text) == 1 and alarms(caplog) == [f"position: {text}"]
+
+
+# --- a forced close that cannot be sent -------------------------------------------------------
+
+
+def by_hand(market):
+    return [e["text"] for e in market.store.events("PA-SIM", "c1") if "by hand in Alpaca" in e["text"]]
+
+
+@pytest.mark.parametrize("stray", [False, True])
+@pytest.mark.parametrize(("fault", "why"), [
+    ("closed", "Alpaca says that the market is closed"), ("no price", "No price for "),
+])
+def test_a_forced_close_that_cannot_be_sent_asks_the_owner_once_a_day(market, monkeypatch, caplog, stray, fault, why):
+    market.look(0.90, 0.50)
+    if stray:
+        only(market, **{OTHER: (-1, (0.30, 0.32))})
+        market.look()
+    if fault == "closed":
+        monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    else:
+        market.quotes = {}
+    sent = market.broker._state["sent"]
+    market.look(at=DEADLINE - timedelta(hours=26))  # not due yet
+    market.look(at=DEADLINE - timedelta(hours=10))  # due, but it is 06:00 in New York: nobody can trade
+    assert by_hand(market) == []
+    for minutes in (0, 6, 12):
+        assert market.look(at=DEADLINE - timedelta(hours=5) + timedelta(minutes=minutes)) is True
+    (text,) = by_hand(market)
+    assert text.startswith(why) and "9 October" in text and market.broker._state["sent"] == sent
+    assert [r.levelname for r in caplog.records if "by hand in Alpaca" in r.getMessage()] == ["ERROR"]
+
+
+def test_an_unknown_short_leg_that_ends_later_does_not_hold_back_a_long_one(market):
+    later = "XSP261013C00610000"
+    only(market, **{later: (-1, (0.30, 0.32)), "XSP261009C00615000": (1, (0.30, 0.32))})
+    market.look()
+    market.look(at=DEADLINE - timedelta(hours=5))
+    assert market.held == {later: -1}

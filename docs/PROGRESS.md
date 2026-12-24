@@ -36,7 +36,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 
 ## The 11 small problems, fixed
 
-The plan was `docs/PLAN-2.md`. Whole suite after it: 503 passed.
+The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 526 passed.
 
 | # | Problem | Now | Test that proves it |
 |---|---|---|---|
@@ -50,12 +50,13 @@ The plan was `docs/PLAN-2.md`. Whole suite after it: 503 passed.
 | 8 | `--broker paper` could trade on written model answers | With `--replay` it needs `--model live` | `test_the_scripted_model_never_trades_on_the_paper_account` |
 | 9 | `--broker paper` without `--replay` wrote no report | It writes one for every saved cycle with an order | `test_the_watch_writes_the_report_of_the_cycle_it_closed` |
 | 10 | The exposure rule used the middle price | It uses the worst price, like the loss rule | `test_the_loss_at_the_worst_price_counts` |
-| 11 | `RiskManager` trusted the days to expiry it was given | It counts them from every leg and the clock | `test_legs_outside_the_range_are_refused`, `test_legs_with_different_expiries_must_all_fit` |
+| 11 | `RiskManager` trusted the days to expiry it was given | It counts them from every leg and the clock | `test_legs_outside_the_range_are_refused`, `test_legs_with_different_expiries_are_refused` |
 
 ## Known limits
 
 - Nothing was ever run against the real Alpaca service.
-- If Alpaca wrongly says that the market is closed, the forced close waits as long as it says so.
+- If Alpaca wrongly says that the market is closed, or gives no price, the forced close waits as long as that lasts. In trading hours the command then shows an error that asks the owner to close the position by hand, once for each trading day.
 - If orders are saved and Alpaca keeps giving an error other than refused keys, the program waits until somebody stops it.
+- The spending limit counts for each run. A run that is resumed starts at zero again.
 - If the program starts late and the broker drops a position within five minutes after that, the position is not reported.
 - The risk rules read the expiry, strike and kind from the fields of each leg and do not compare them with the contract symbol. The builder does that before.

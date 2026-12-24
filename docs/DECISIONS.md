@@ -71,17 +71,26 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - If the broker's positions do not fit the saved orders, nothing is decided until that has lasted 5 minutes. A fill starts the wait again for its contracts. Nobody could check here how late the real list can be; if it can be more than 5 minutes, raise `MISMATCH_MUST_LAST`. Changed test: a position closed by hand is now noticed in the second look, not in the first.
 - Every call to Alpaca ends after 15 seconds without an answer. The SDK has no limit of its own.
 - A fault with one order or one position is noted, and the others go on. An order the broker does not know any more ends after its lifetime.
-- A single leg now closes with the same rising price as a whole spread. While an unknown short leg is open, no unknown long leg is sold, because it may be its protection.
+- A single leg now closes with the same rising price as a whole spread. ~~While an unknown short leg is open, no unknown long leg is sold, because it may be its protection.~~ Changed below, under "After the final review".
 
 ## Second plan
 
 - `test_made_up_prices_never_reach_the_paper_account` now runs the command with `--model live` and a made-up model key. `--broker paper --replay` with the written answers is refused before the day file is read, so the old command no longer reached the check for generated prices.
 - `test_a_forced_close_does_not_need_the_calendar_of_the_broker` now uses a broker that does not answer (`None`), not one that says the market is closed. Alpaca knows the holidays; the clock in this program does not. If the broker says closed, the forced close waits for the next trading day and starts there at the first price.
 - The risk rules do not trust the figures in a proposal. They stay in it for the agents and the report. Days to expiry are counted from every leg and the market date in New York. The exposure rule uses the same loss as the loss rule, at the worst price; a higher figure in the proposal still counts, a lower one does not.
-- New rule `NO_CREDIT_AT_WORST_PRICE`: at the worst price the order accepts, the trade must still bring in at least one cent per share after rounding. Cost if wrong: a trade with a very small income is missed.
+- ~~New rule `NO_CREDIT_AT_WORST_PRICE`: at the worst price the order accepts, the trade must still bring in at least one cent per share after rounding. Cost if wrong: a trade with a very small income is missed.~~
+- New rule `NO_CREDIT_AT_WORST_PRICE`: at the worst price the order accepts, the income must be above zero. The check shows it before rounding, because the order then rounds it up to a whole cent: $0.9240 in the check becomes $0.93 in the order.
 - Two more figures were trusted and are now checked too: a middle price above the quotes no longer makes a wide quote look narrow, and quotes more than one minute in the future are refused, as the builder already did.
 - Exposure is shown with two decimals. With one, 60.01% looked like the limit of 60%.
 - Fixtures in `tests/conftest.py`: the legs ended on 5 December 2024 whatever `dte` said. They now end `dte` days after the clock of the test, because the rule reads the legs. For the same reason two tests in `TestClock` pass their clock to the fixture, and the test of the forced-close deadline runs with a clock three days before its expiry.
 - Changed test: `test_exposure_exactly_60pct_rejected` had 60% in use and a new trade that said 0%. The new trade now always counts, so the test uses 50% and 10%. It is called `test_exposure_exactly_60pct_approved`, which is what it checks.
 - Changed test: an approval now lists 11 checks, not 10.
 - The validator was not run on real index prices. The terms of the sources were checked on 24 December 2026: FRED marks the S&P 500 series "pre-approval required" and forbids storing content, and Cboe asks for approval before use. Accepting such terms is the owner's choice.
+
+### After the final review
+- One proposal has one expiry. Legs that end on different days are refused with `DEFINED_RISK_SPREAD`, because the largest loss is worked out for one day; with two, it was too low by the width of a wing. The builder never makes such a trade.
+- A credit as large as the wing is wrong data (`INVALID_PRICE`), measured at the middle of the quotes, as in the builder.
+- When a forced close is due and cannot be sent, the command shows an error and asks the owner to close by hand. It does so in trading hours only: at night and at the weekend nobody can close anything, and every Monday expiry would raise a false alarm on Sunday. The text names the day, so an alarm on a holiday does not hide the one on the last day.
+- An unknown long leg is sold while an unknown short leg is open, if the short one ends later.
+- Each news item is cut to 500 characters before it goes to the model. The saved cycle and the report keep the whole text.
+- Changed tests: `EXPIRED` in `tests/test_monitor.py` has the new wording, because a position closed by hand while the program was off looks the same. `test_an_order_without_a_saved_cycle_gets_no_report` now expects the events on the screen.

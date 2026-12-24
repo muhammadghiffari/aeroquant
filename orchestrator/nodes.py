@@ -150,6 +150,7 @@ def node_precheck(
 # ---------------------------------------------------------------------------
 
 _MAX_EVIDENCE_AGE_SECONDS = 5 * 60
+MAX_NEWS_CHARS = 500  # of each news item
 
 
 def _utc_now() -> datetime:
@@ -573,7 +574,9 @@ def node_macro(state: CycleState) -> CycleState:
 
     try:
         evidence = state.evidence or {}
-        news = json.dumps(evidence.get("news", [])[:5], ensure_ascii=False).replace("<", "(").replace(">", ")")
+        # Cut, so that a huge file cannot cost more than the spending limit reckons with.
+        news = [str(item)[:MAX_NEWS_CHARS] for item in evidence.get("news", [])[:5]]
+        news = json.dumps(news, ensure_ascii=False).replace("<", "(").replace(">", ")")
 
         messages = [
             {

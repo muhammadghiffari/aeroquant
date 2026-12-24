@@ -102,13 +102,16 @@ def _open_position(
     def note(text: str) -> None:
         store.add_event(cycle.alpaca_account_id, cycle.cycle_id, clock(), "error", text)
 
+    earlier = [order for order in store.orders(broker.account_id) if order.cycle_id == cycle.cycle_id]
+    if any(order.broker_order_id for order in earlier):
+        return  # the broker has it already
     market_open = broker.is_market_open()
     if not market_open:
         why = "The broker did not answer about the market" if market_open is None else "The market is closed"
         note(f"{why}: the order was not sent")
         return
     # Two spreads with a common contract cancel each other out at the broker, and then neither closes as one order.
-    if not any(order.cycle_id == cycle.cycle_id for order in store.orders(broker.account_id)):
+    if not earlier:
         wanted = {leg.symbol for leg in cycle.risk_decision.order_intent.legs}
         try:
             shared = wanted & PositionMonitor(broker, store, clock=clock).symbols_in_use()
@@ -272,6 +275,7 @@ def main() -> int:
         parser.error("written answers never trade on the paper account: add --model live")
     logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(message)s")
 
+    started = datetime.now(timezone.utc)
     try:
         if options.model == "live" or options.broker == "paper":
             from dotenv import load_dotenv
@@ -293,6 +297,9 @@ def main() -> int:
     account = os.environ["ALPACA_ACCOUNT_ID"] if options.broker == "paper" else SIM_ACCOUNT
     reports = [outcome.cycle.cycle_id] if outcome else []
     if outcome is None:
+        for event in store.events(account, "none"):  # these belong to no cycle, so no report shows them
+            if event["at"] >= started:
+                print(f"{event['at']:%Y-%m-%d %H:%M} UTC  {event['text']}")
         print("Nothing is open any more.")
     else:
         print(f"Decision: {outcome.decision}\nReason: {outcome.reason}")

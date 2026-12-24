@@ -4,8 +4,9 @@ import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from pydantic import ValidationError
 
-from agents.risk_manager import RiskManager, RiskParams, RiskStatus, SpreadSpec
+from agents.risk_manager import LegSpec, RiskManager, RiskParams, RiskStatus, SpreadSpec, TradeProposal
 from data_engine.market_time import NEW_YORK
 from tests.conftest import make_iron_condor_proposal, make_leg
 
@@ -63,9 +64,9 @@ def shown(decision, name):
 class TestWorstCredit:
     @pytest.mark.parametrize(("short", "long", "worst"), [
         # Middle price: 2 x (1.02 - 0.98) = 0.08 income. Worst: 2 x (1.00 x 0.95 - 1.00 x 1.05) = -0.20
-        ((1.00, 1.04), (0.96, 1.00), "pay $0.20 per share"),
+        ((1.00, 1.04), (0.96, 1.00), "pay $0.2000 per share before rounding to a cent"),
         # Middle price: 2 x (2.10 - 1.90) = 0.40 income. Worst: 2 x (2.10 x 0.95 - 1.90 x 1.05) = 0
-        ((2.10, 2.10), (1.90, 1.90), "pay $0.00 per share"),
+        ((2.10, 2.10), (1.90, 1.90), "pay $0.0000 per share before rounding to a cent"),
     ])
     def test_a_condor_that_could_bring_in_nothing_is_refused(self, short, long, worst):
         proposal = make_iron_condor_proposal()
@@ -78,13 +79,13 @@ class TestWorstCredit:
 
     @pytest.mark.parametrize("quantity", [1, 2])
     def test_a_normal_condor_shows_its_income_for_one_share(self, quantity):
-        # 2 x 2.00 x 0.95 - 2 x 0.051 x 1.05 = 3.6929
+        # 2 x 2.00 x 0.95 - 2 x 0.0536 = 3.6928; the order rounds each leg to four decimals
         proposal = make_iron_condor_proposal()
         for leg_ in proposal.spread.legs:
             leg_.quantity = quantity
         decision = RiskManager().evaluate(proposal)
         assert decision.decision == RiskStatus.APPROVED
-        assert shown(decision, "Income at the worst price") == "receive $3.69 per share"
+        assert shown(decision, "Income at the worst price") == "receive $3.6928 per share before rounding to a cent"
 
     def test_an_endless_price_is_not_an_income(self):
         proposal = make_iron_condor_proposal()
@@ -118,6 +119,38 @@ class TestFiguresOfTheProposal:
         proposal = make_iron_condor_proposal()
         proposal.timestamp += timedelta(hours=1)
         assert RiskManager().evaluate(proposal).rule_names == ["OLD_DATA"]
+
+
+class TestWrongNumbers:
+    @pytest.mark.parametrize(("part", "field"), [
+        ("leg", "strike"), ("leg", "bid_price"), ("leg", "ask_price"), ("leg", "mid_price"),
+        ("spread", "net_credit"), ("spread", "max_credit"), ("spread", "max_loss"),
+        ("proposal", "account_buying_power"), ("proposal", "account_equity"), ("proposal", "daily_realized_pnl_pct"),
+    ])
+    def test_an_endless_number_is_refused_by_the_models(self, part, field):
+        proposal = make_iron_condor_proposal()
+        model, data = {
+            "leg": (LegSpec, proposal.spread.legs[3]), "spread": (SpreadSpec, proposal.spread),
+            "proposal": (TradeProposal, proposal),
+        }[part]
+        with pytest.raises(ValidationError, match="finite"):
+            model.model_validate(data.model_dump() | {field: math.inf})
+
+    def test_an_endless_quote_on_the_last_leg_is_a_wide_quote(self):
+        proposal = make_iron_condor_proposal()
+        last = proposal.spread.legs[3]
+        last.ask_price = last.mid_price = math.inf
+        assert "LIQUIDITY_INSUFFICIENT" in RiskManager().evaluate(proposal).rule_names
+
+    @pytest.mark.parametrize("bid", [5.06, 5.30])
+    def test_a_credit_as_large_as_the_wing_is_wrong_data(self, bid):
+        # The wings are 10 wide. The two short legs bring in 10.12 or 10.60, the long ones cost 0.10.
+        proposal = make_iron_condor_proposal()
+        for leg_ in proposal.spread.short_legs:
+            leg_.bid_price = leg_.ask_price = leg_.mid_price = bid
+        decision = RiskManager().evaluate(proposal)
+        assert decision.rule_names == ["INVALID_PRICE"]
+        assert "wrong" in decision.reasons[0]
 
 
 class TestUncoveredShorts:
@@ -215,8 +248,9 @@ class TestDaysToExpiry:
     @pytest.mark.parametrize(("call_expiry", "rule", "days"), [
         (day(10, 6), "DTE_ZERO_FORBIDDEN", "0 to 3"),
         (day(11, 15), "DTE_TOO_LONG", "3 to 40"),
+        (day(10, 11), "DEFINED_RISK_SPREAD", "3 to 5"),  # both in the range, but the loss is worked out for one day
     ])
-    def test_legs_with_different_expiries_must_all_fit(self, call_expiry, rule, days):
+    def test_legs_with_different_expiries_are_refused(self, call_expiry, rule, days):
         decision = self.decide(self.NOON, day(10, 9), call_expiry)
         assert decision.rule_names == [rule]
         assert shown(decision, "Days to expiry") == days

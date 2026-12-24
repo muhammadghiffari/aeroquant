@@ -19,7 +19,7 @@ from datetime import datetime, timedelta
 from alpaca.trading.enums import OrderClass, OrderSide, PositionIntent, TimeInForce
 from alpaca.trading.requests import LimitOrderRequest, OptionLegRequest
 
-from data_engine.market_time import FORCE_CLOSE_BEFORE, in_session
+from data_engine.market_time import FORCE_CLOSE_BEFORE, in_session, market_date
 from evaluation.store import OrderRecord, SqliteCyclePersistence
 from execution.broker import FINAL_STATUSES, AlpacaBroker, BrokerPosition, option_details
 from execution.force_close_guard import ForceCloseGuard, ShortLegPosition
@@ -181,8 +181,8 @@ class PositionMonitor:
         expiry = _deadline(opened)
         if self._clock() < expiry:
             return False
-        self._event(opened.cycle_id, "position", f"The options expired on {expiry.day} {expiry:%B %Y} before this "
-                    "program closed them; the broker has the result", logging.CRITICAL)
+        self._event(opened.cycle_id, "position", f"The options expired on {expiry.day} {expiry:%B %Y} or were closed "
+                    "elsewhere before this program closed them; the broker has the result", logging.CRITICAL)
         return True
 
     def _never_arrived(self, order: OrderRecord) -> bool:
@@ -199,12 +199,15 @@ class PositionMonitor:
         now = self._clock()
         if self._expired(opened):
             return
+        forced = now >= _deadline(opened) - FORCE_CLOSE_BEFORE
         marks = {symbol: positions[symbol].mark_price if symbol in positions else None for symbol, _, _ in opened.legs}
         for symbol, mark in marks.items():
             if mark is None or not math.isfinite(mark):
-                self._event(opened.cycle_id, "error", f"No price for {symbol}: nothing is sent, trying again")
+                if forced and in_session(now):
+                    self._cannot_close(opened.cycle_id, f"No price for {symbol}")
+                else:
+                    self._event(opened.cycle_id, "error", f"No price for {symbol}: nothing is sent, trying again")
                 return
-        forced = now >= _deadline(opened) - FORCE_CLOSE_BEFORE
         if forced:
             reason = "forced_close"
         elif opened.filled_price is None:
@@ -215,7 +218,7 @@ class PositionMonitor:
             close, reason = self._policy.should_close(entry_credit=-opened.filled_price, cost_to_close=cost)
             if not close:
                 return
-        if not self._may_send(forced):
+        if not self._may_send(opened.cycle_id, forced):
             return
 
         # An order the broker never confirmed is sent again with the same ID, never with a new one.
@@ -247,11 +250,12 @@ class PositionMonitor:
         moving = {leg[0] for order in orders if order.status not in FINISHED | {"saved"} for leg in order.legs}
         # Read again: the spreads above may just have been closed.
         positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
-        expected, strays, short_left = self._expected(), [], False
+        expected, strays, short_ends = self._expected(), [], []
         for symbol, position in positions.items():
             extra = position.quantity - expected.get(symbol, 0)
             expired = now >= position.expiration
-            short_left = short_left or (extra < 0 and not expired)
+            if extra < 0 and not expired:
+                short_ends.append(position.expiration)
             if not extra:
                 self._mismatch_since.pop(("leg", symbol), None)
             elif symbol not in moving and self._lasts(("leg", symbol), extra):
@@ -274,11 +278,18 @@ class PositionMonitor:
             return
         names = ", ".join(sorted(leg.symbol for leg in strays))
         self._event(self._last_cycle(), "position", f"Not opened by this program, closed before expiry: {names}")
-        # Buy back what was sold first. What was bought protects it, so that goes last.
-        ready = [leg for leg in strays if leg.quantity < 0] if short_left else strays
+        unpriced = {leg.symbol for leg in strays if leg.mark_price is None or not math.isfinite(leg.mark_price)}
+        for leg in strays:
+            if leg.symbol in unpriced and now >= leg.expiration - FORCE_CLOSE_BEFORE and in_session(now):
+                self._cannot_close(self._last_cycle(), f"No price for {leg.symbol}")
+        # Buy back what was sold first. What was bought may protect it, unless it ends before the sold one does.
+        ready = [
+            leg for leg in strays if leg.symbol not in unpriced
+            and (leg.quantity < 0 or all(end > leg.expiration for end in short_ends))
+        ]
         guard = ForceCloseGuard(dte_threshold_hours=FORCE_CLOSE_BEFORE / timedelta(hours=1))
         for close in guard.assess(ready, now):
-            if not self._may_send(True):
+            if not self._may_send(self._last_cycle(), True):
                 return
             parent = f"stray-{close.symbol}"
             earlier = [o for o in orders if o.parent == parent]
@@ -303,10 +314,20 @@ class PositionMonitor:
 
     # --- small helpers ----------------------------------------------------------------
 
-    def _may_send(self, forced: bool) -> bool:
+    def _may_send(self, cycle_id: str, forced: bool) -> bool:
         """The broker knows the holidays. If it does not answer, a forced close goes by the clock alone."""
-        answer = self._broker.is_market_open()
-        return forced and in_session(self._clock()) if answer is None else answer
+        answer, trading_hours = self._broker.is_market_open(), in_session(self._clock())
+        if answer is None:
+            return forced and trading_hours
+        if forced and trading_hours and not answer:
+            self._cannot_close(cycle_id, "Alpaca says that the market is closed")
+        return answer
+
+    def _cannot_close(self, cycle_id: str, why: str) -> None:
+        """Said once for each trading day, because a holiday may come before the last day."""
+        today = market_date(self._clock())
+        self._event(cycle_id, "error", f"{why}, so the forced close cannot be sent on {today.day} {today:%B}. "
+                    "Close the position by hand in Alpaca; this program keeps trying")
 
     def _orders(self) -> list[OrderRecord]:
         return self._store.orders(self._broker.account_id)
@@ -315,10 +336,10 @@ class PositionMonitor:
         orders = self._orders()
         return orders[-1].cycle_id if orders else "none"
 
-    def _event(self, cycle_id: str, kind: str, text: str, level: int = logging.INFO) -> None:
+    def _event(self, cycle_id: str, kind: str, text: str, level: int | None = None) -> None:
         if kind != "order" and any(e["text"] == text for e in self._store.events(self._broker.account_id, cycle_id)):
             return  # said already; a fault that lasts must not fill the list
-        logger.log(level, "%s: %s", kind, text)
+        logger.log(level or (logging.ERROR if kind == "error" else logging.INFO), "%s: %s", kind, text)
         self._store.add_event(self._broker.account_id, cycle_id, self._clock(), kind, text)
 
 

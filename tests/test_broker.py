@@ -188,6 +188,15 @@ def test_a_silent_connection_ends(monkeypatch):
             broker.get_positions()
 
 
+def test_no_answer_about_the_market_is_not_the_same_as_closed():
+    broker = _broker()
+    broker._sdk_client = MagicMock()
+    broker._sdk_client.get_clock.return_value = SimpleNamespace(is_open=False)
+    assert broker.is_market_open() is False
+    broker._sdk_client.get_clock.side_effect = TimeoutError("offline")
+    assert broker.is_market_open() is None
+
+
 def test_the_buying_power_is_without_borrowed_money():
     broker = _broker()
     broker._sdk_client = MagicMock()

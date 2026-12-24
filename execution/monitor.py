@@ -159,26 +159,45 @@ class PositionMonitor:
                 symbol for symbol, _, _ in opened.legs
                 if symbol not in positions or positions[symbol].quantity * expected[symbol] < expected[symbol] ** 2
             ]
-            if not missing:
-                self._mismatch_since.pop(("spread", opened.client_order_id), None)
-            elif not any(o.status == "saved" for o in closes):
-                if not self._lasts(("spread", opened.client_order_id)):
-                    continue
-                self._store.save_order(opened.model_copy(update={"status": "closed_elsewhere"}))
-                self._event(opened.cycle_id, "position", "The position was changed outside this program")
+            if missing:
+                if self._lasts(("spread", opened.client_order_id)):
+                    self._attempt(opened.cycle_id, lambda job=(opened, closes): self._let_go(*job))
                 continue
+            self._mismatch_since.pop(("spread", opened.client_order_id), None)
             self._attempt(opened.cycle_id, lambda job=(opened, quantity, closes, positions): self._close_spread(*job))
+
+    def _let_go(self, opened: OrderRecord, closes: list[OrderRecord]) -> None:
+        """The broker does not list this position any more."""
+        # The closing order goes first: after a stop in between, the next start still finds the opening.
+        for order in closes:
+            if order.status == "saved" and not self._never_arrived(order):
+                return
+        self._store.save_order(opened.model_copy(update={"status": "closed_elsewhere"}))
+        expiry, text = _deadline(opened), "The position was changed outside this program"
+        if self._clock() >= expiry:
+            text = (f"The options expired on {expiry.day} {expiry:%B %Y} before this program closed them; "
+                    "the broker has the result")
+        self._event(opened.cycle_id, "position", text)
+
+    def _never_arrived(self, order: OrderRecord) -> bool:
+        """Give up a closing order that is not needed any more, unless the broker knows it after all."""
+        if self._broker.find_order_by_client_order_id(order.client_order_id) is not None:
+            return False
+        self._store.save_order(order.model_copy(update={"status": "not_sent"}))
+        self._event(order.cycle_id, "order", "The closing order never reached the broker and is not needed any more")
+        return True
 
     def _close_spread(
         self, opened: OrderRecord, quantity: int, closes: list[OrderRecord], positions: dict[str, BrokerPosition]
     ) -> None:
-        now = self._clock()
+        now, deadline = self._clock(), _deadline(opened)
+        if now >= deadline:
+            return  # nobody can trade an expired option; the broker takes it off its list
         marks = {symbol: positions[symbol].mark_price if symbol in positions else None for symbol, _, _ in opened.legs}
         for symbol, mark in marks.items():
             if mark is None or not math.isfinite(mark):
                 self._event(opened.cycle_id, "error", f"No price for {symbol}: nothing is sent, trying again")
                 return
-        deadline = min(option_details(symbol)[0] for symbol, side, _ in opened.legs if side == "SELL")
         forced = now >= deadline - FORCE_CLOSE_BEFORE
         if forced:
             reason = "forced_close"
@@ -220,8 +239,8 @@ class PositionMonitor:
     def _close_strays(self, positions: dict[str, BrokerPosition]) -> None:
         orders, now = self._orders(), self._clock()
         moving = {leg[0] for order in orders if order.status not in FINISHED | {"saved"} for leg in order.legs}
-        # Read again: the spreads above may just have been closed.
-        positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
+        # Read again: the spreads above may just have been closed. An expired option cannot be traded any more.
+        positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type and now < p.expiration}
         expected, strays, short_left = self._expected(), [], False
         for symbol, position in positions.items():
             extra = position.quantity - expected.get(symbol, 0)
@@ -233,6 +252,13 @@ class PositionMonitor:
                     leg_id=symbol, symbol=symbol, position_type=position.position_type, strike=position.strike,
                     expiration=position.expiration, quantity=extra, mark_price=position.mark_price,
                 ))
+        for order in orders:
+            if order.status == "saved" and order.parent.startswith("stray-"):
+                key, symbol = ("gone", order.client_order_id), order.legs[0][0]
+                if symbol in positions and positions[symbol].quantity != expected.get(symbol, 0):
+                    self._mismatch_since.pop(key, None)
+                elif self._lasts(key):
+                    self._attempt(order.cycle_id, lambda order=order: self._never_arrived(order))
         if not strays:
             return
         names = ", ".join(sorted(leg.symbol for leg in strays))
@@ -267,8 +293,9 @@ class PositionMonitor:
     # --- small helpers ----------------------------------------------------------------
 
     def _may_send(self, forced: bool) -> bool:
-        """A forced close does not wait for the broker's calendar if the clock says the market is open."""
-        return self._broker.is_market_open() or (forced and in_session(self._clock()))
+        """The broker knows the holidays. If it does not answer, a forced close goes by the clock alone."""
+        answer = self._broker.is_market_open()
+        return forced and in_session(self._clock()) if answer is None else answer
 
     def _orders(self) -> list[OrderRecord]:
         return self._store.orders(self._broker.account_id)
@@ -282,6 +309,11 @@ class PositionMonitor:
             return  # said already; a fault that lasts must not fill the list
         logger.info("%s: %s", kind, text)
         self._store.add_event(self._broker.account_id, cycle_id, self._clock(), kind, text)
+
+
+def _deadline(opened: OrderRecord) -> datetime:
+    """The last trading moment of the contracts that were sold."""
+    return min(option_details(symbol)[0] for symbol, side, _ in opened.legs if side == "SELL")
 
 
 def _worst_price(mark: float, tries: int, *, buy: bool) -> float:

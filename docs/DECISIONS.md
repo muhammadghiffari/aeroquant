@@ -76,3 +76,4 @@ One line for each decision: what, why, and what it costs if it is wrong.
 ## Second plan
 
 - `test_made_up_prices_never_reach_the_paper_account` now runs the command with `--model live` and a made-up model key. `--broker paper --replay` with the written answers is refused before the day file is read, so the old command no longer reached the check for generated prices.
+- `test_a_forced_close_does_not_need_the_calendar_of_the_broker` now uses a broker that does not answer (`None`), not one that says the market is closed. Alpaca knows the holidays; the clock in this program does not. If the broker says closed, the forced close waits for the next trading day and starts there at the first price.

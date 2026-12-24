@@ -160,14 +160,21 @@ def test_watching_needs_no_model_and_with_nothing_saved_writes_no_report(start, 
     assert not list(tmp_path.rglob("report-*.html"))
 
 
-def test_the_watch_writes_the_report_of_the_cycle_it_closed(start, tmp_path, capsys):
+@pytest.fixture
+def left_open(start):
+    """The account after a first run that was stopped while its position is open."""
     day = json.loads((ROOT / "fixtures" / "days" / "approved.json").read_text(encoding="utf-8"))
     alpaca = Alpaca({q["symbol"]: (q["bid"], q["ask"]) for q in day["chain"]["quotes"]})
-    alpaca.interrupted = True  # the first run is stopped while the position is open
+    alpaca.interrupted = True
     with pytest.raises(KeyboardInterrupt):
         start(alpaca=alpaca)
     assert any(alpaca.held.values())
     alpaca.interrupted = False
+    return alpaca
+
+
+def test_the_watch_writes_the_report_of_the_cycle_it_closed(start, left_open, tmp_path, capsys):
+    alpaca = left_open
     _, code, orders = start(alpaca=alpaca, command=WATCH)
     report = tmp_path / "state" / f"report-{orders[0].cycle_id}.html"
     assert code == 0 and not any(alpaca.held.values())
@@ -188,3 +195,90 @@ def test_an_error_about_the_account_gives_one_short_line(start, monkeypatch, cap
     out, err = capsys.readouterr()
     assert code == 2 and err == f"Stopped: {text}\n"
     assert "stays-hidden" not in out + err
+
+
+OFFLINE = "Alpaca could not be reached; check the internet connection"
+
+
+def faults_at_start(monkeypatch, alpaca, *faults):
+    """The first questions about the account fail like this. Returns the list of everything that is asked."""
+    asked, waiting, real = [], list(faults), alpaca.answer
+
+    def answer(method, path, params, body):
+        asked.append((method, path))
+        if path != "/account" or not waiting:
+            return real(method, path, params, body)
+        fault = waiting.pop(0)
+        if isinstance(fault, Exception):
+            raise fault
+        return fault, {"code": fault * 100000, "message": "no"}
+    monkeypatch.setattr(alpaca, "answer", answer)
+    return asked
+
+
+@pytest.mark.parametrize("fault", [requests.ConnectionError("a long technical text"), requests.ReadTimeout("also long")])
+def test_a_lost_connection_at_the_start_gives_one_short_line(start, monkeypatch, capsys, fault):
+    alpaca = Alpaca({})
+    faults_at_start(monkeypatch, alpaca, fault)
+    _, code, _ = start(alpaca=alpaca, command=WATCH)
+    assert code == 2 and capsys.readouterr().err == f"Stopped: {OFFLINE}\n"
+
+
+def test_with_a_saved_order_a_fault_at_the_start_does_not_end_the_watch(start, left_open, monkeypatch, capsys):
+    asked = faults_at_start(monkeypatch, left_open, requests.ConnectionError("long"), 500, requests.ReadTimeout("long"))
+    begin = left_open.now
+    _, code, orders = start(alpaca=left_open, command=WATCH)
+    assert code == 0 and not any(left_open.held.values()) and orders[-1].reason == "forced_close"
+    assert asked[:4] == [("GET", "/account")] * 4 and asked[4][1] != "/account"  # nothing else before the check
+    assert left_open.now - begin >= timedelta(seconds=3 * run_cycle.WATCH_EVERY_SECONDS)
+    assert capsys.readouterr().err == (
+        f"Waiting: {OFFLINE}. A position may be open, so Alpaca is asked again every 30 seconds.\n")
+
+
+def test_with_a_saved_order_refused_keys_and_a_wrong_account_still_stop(start, left_open, monkeypatch, capsys):
+    before = len(left_open.sent)
+    for account, refuse, text in (("PA1", 401, REFUSED), ("PA1", 403, REFUSED), ("PA2", None, "another paper account"),
+                                  ("123456", None, "only a paper account is allowed")):
+        left_open.account, left_open.refuse = account, refuse
+        _, code, _ = start(alpaca=left_open, command=WATCH)
+        err = capsys.readouterr().err
+        assert code == 2 and err.startswith("Stopped: ") and text in err and err.count("\n") == 1
+    assert len(left_open.sent) == before
+
+
+@pytest.mark.parametrize("broken", ["old cycle", "no space"])
+def test_one_report_that_fails_does_not_stop_the_others(start, left_open, tmp_path, monkeypatch, capsys, broken):
+    store = SqliteCyclePersistence(tmp_path / "state" / "cycles.db")
+    (opened,) = store.orders("PA1")
+    store.save_order(opened.model_copy(update={
+        "client_order_id": "older", "cycle_id": "older", "status": "canceled", "filled_qty": 0}))
+    with store._db:
+        store._db.execute("INSERT INTO cycles SELECT account_id, 'older', completed_at, state FROM cycles")
+        if broken == "old cycle":
+            store._db.execute("UPDATE cycles SET state = '{\"from\": \"an old version\"}' WHERE cycle_id = 'older'")
+        # The broken one comes first.
+        store._db.execute("UPDATE orders SET number = 0 WHERE client_order_id = 'older'")
+    if broken == "no space":
+        real = Path.write_text
+
+        def write_text(path, *args, **kwargs):
+            if path.name == "report-older.html":
+                raise OSError(28, "No space left on device")
+            return real(path, *args, **kwargs)
+        monkeypatch.setattr(Path, "write_text", write_text)
+    _, code, _ = start(alpaca=left_open, command=WATCH)
+    out, err = capsys.readouterr()
+    assert code == 0 and f"report-{opened.cycle_id}.html" in out and "older" not in out
+    assert err.startswith("No report for cycle older: ") and err.count("\n") == 1 and len(err) < 100
+
+
+def test_an_order_without_a_saved_cycle_gets_no_report(start, tmp_path, capsys):
+    """The watch closes a position that nobody here opened. That order belongs to no cycle."""
+    stray = "XSP261009C00610000"
+    alpaca = Alpaca({stray: (0.30, 0.32)})
+    alpaca.held[stray] = -1
+    _, code, orders = start(alpaca=alpaca, command=WATCH)
+    out, err = capsys.readouterr()
+    assert [(o.cycle_id, o.status) for o in orders] == [("none", "filled")]
+    assert (code, out, err) == (0, "Nothing is open any more.\n", "")
+    assert not list(tmp_path.rglob("report-*.html"))

@@ -310,8 +310,103 @@ def test_a_long_leg_is_kept_until_the_short_one_is_gone(market):
 
 
 def test_a_forced_close_does_not_need_the_calendar_of_the_broker(market, monkeypatch):
-    monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    monkeypatch.setattr(market.broker, "is_market_open", lambda: None)  # no answer
     market.look(0.40, 0.20)
     assert market.held != {}  # taking profit can wait
     market.look(at=DEADLINE - timedelta(hours=5))
     assert market.held == {}
+
+
+def test_on_a_holiday_nothing_is_sent_and_the_next_day_starts_at_the_first_price(market, monkeypatch):
+    monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    for minutes in (0, 6, 12):  # Thursday from 15:30 in New York
+        market.look(0.90, 0.50, at=DEADLINE - timedelta(hours=24.5) + timedelta(minutes=minutes))
+    assert market.closes == [] and market.broker._state["sent"] == 1
+    monkeypatch.undo()
+    assert market.look(at=DEADLINE - timedelta(hours=6)) is False
+    assert [(o.client_order_id, o.limit_price) for o in market.closes] == [("open-1-close-1", 0.47)]  # 0.945 - 0.475
+
+
+# --- the watch ends ---------------------------------------------------------------------------
+
+
+OTHER = "XSP261009C00610000"
+
+
+def lost_close(tmp_path, stray):
+    """A closing order that was saved but never arrived, for a spread or for a leg of somebody else."""
+    market = Market(tmp_path, [{"kind": "fill"}] * (1 + stray) + [{"kind": "lost_before"}])
+    if stray:
+        only(market, **{OTHER: (-1, (0.30, 0.32))})
+        market.look()
+        market.look(at=DEADLINE - timedelta(hours=5))
+    else:
+        market.look(0.40, 0.20)
+    assert market.held != {} and market.closes[-1].status == "saved"
+    return market
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_lost_close_is_given_up_when_the_position_is_gone(tmp_path, stray):
+    market = lost_close(tmp_path, stray)
+    market.broker._state["held"] = {}  # closed by hand
+    assert market.look() is True and market.closes[-1].status == "saved"  # the broker's list may only be late
+    assert market.look() is False
+    assert market.closes[-1].status == "not_sent"
+    if not stray:
+        assert market.store.orders("PA-SIM")[0].status == "closed_elsewhere"
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_lost_close_is_sent_again_with_the_same_id_while_the_position_is_there(tmp_path, stray):
+    market = lost_close(tmp_path, stray)
+    before = [o.client_order_id for o in market.closes]
+    assert market.look() is False
+    assert market.held == {} and [o.client_order_id for o in market.closes] == before
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_lost_close_is_kept_while_the_broker_does_not_say_if_it_arrived(tmp_path, monkeypatch, stray):
+    market = lost_close(tmp_path, stray)
+    market.broker._state["held"] = {}
+
+    def fail(_):
+        raise ConnectionError("offline")
+    monkeypatch.setattr(market.broker, "find_order_by_client_order_id", fail)
+    for _ in range(3):
+        assert market.look() is True
+    assert market.closes[-1].status == "saved"
+
+
+# --- after expiry -----------------------------------------------------------------------------
+
+
+MONDAY = datetime(2026, 10, 12, 15, tzinfo=timezone.utc)  # the market is open again
+
+
+def test_after_expiry_the_event_names_the_expiry(market):
+    market.look()
+    assert market.look(at=MONDAY) is True
+    assert market.look() is False
+    assert ("The options expired on 9 October 2026 before this program closed them; the broker has the result"
+            in market.texts)
+    assert "outside this program" not in market.texts and market.broker._state["sent"] == 1
+
+
+def test_no_order_is_sent_for_an_expired_option_that_the_broker_still_lists(market, monkeypatch):
+    market.look()
+    listed = market.broker.get_positions()
+    monkeypatch.setattr(market.broker, "get_positions", lambda: listed)
+    for minutes in (0, 6, 12):
+        assert market.look(at=MONDAY + timedelta(minutes=minutes)) is True
+    assert market.closes == [] and market.broker._state["sent"] == 1
+
+
+def test_an_expired_leg_of_somebody_else_does_not_hold_up_the_others(market, monkeypatch):
+    later = "XSP261013C00615000"
+    only(market, **{OTHER: (-1, (0.30, 0.32)), later: (1, (0.30, 0.32))})
+    real, listed = market.broker.get_positions, [p for p in market.broker.get_positions() if p.symbol == OTHER]
+    monkeypatch.setattr(market.broker, "get_positions", lambda: listed + [p for p in real() if p.symbol != OTHER])
+    market.look(at=MONDAY + timedelta(hours=4))  # 15:00 in New York, 25 hours before the later one ends
+    assert market.look() is True
+    assert [o.parent for o in market.closes[1:]] == [f"stray-{later}"]

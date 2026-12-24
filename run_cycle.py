@@ -204,7 +204,19 @@ def paper(path: Path | None, gateway, folder: Path) -> Outcome | None:
             gatherer = RecordedEvidenceGatherer(path, account=lambda _: paper_account(broker, store, clock()))
             if gatherer.day.generated:
                 raise ValueError(f"{path} holds generated prices; they must not reach the paper account")
-        broker.get_account()  # stops here if the keys belong to a live or another account
+        waiting = False
+        while True:
+            try:
+                broker.get_account()  # stops here if the keys belong to a live or another account
+                break
+            except (RuntimeError, OSError) as exc:
+                if not store.orders(broker.account_id):
+                    raise
+                if not waiting:
+                    print(f"Waiting: {exc}. A position may be open, so Alpaca is asked again every "
+                          f"{WATCH_EVERY_SECONDS} seconds.", file=sys.stderr)
+                waiting = True
+                time.sleep(WATCH_EVERY_SECONDS)
         monitor, cycle = PositionMonitor(broker, store, clock=clock), None
         monitor.run_once()
         if gatherer:
@@ -290,10 +302,13 @@ def main() -> int:
     if options.broker == "paper":  # the watch may have closed what an earlier run opened
         reports += [order.cycle_id for order in store.orders(account)]
     for cycle_id in dict.fromkeys(reports):
-        if store.load(account, cycle_id):  # a position this program did not open may have no saved cycle
-            report = folder / f"report-{cycle_id}.html"
-            report.write_text(build_report(store, account, cycle_id), encoding="utf-8")
-            print(f"Report: {report}")
+        try:
+            if store.load(account, cycle_id):  # a position this program did not open may have no saved cycle
+                report = folder / f"report-{cycle_id}.html"
+                report.write_text(build_report(store, account, cycle_id), encoding="utf-8")
+                print(f"Report: {report}")
+        except Exception as exc:  # noqa: BLE001 — an old cycle can fail in many ways; the others still get a report
+            print(f"No report for cycle {cycle_id}: {type(exc).__name__}", file=sys.stderr)
     return 0
 
 

@@ -182,8 +182,8 @@ class AlpacaBroker(ABC):
         ...
 
     @abstractmethod
-    def is_market_open(self) -> bool:
-        """True if market is currently open (RTH or GTH). Used to gate trading."""
+    def is_market_open(self) -> bool | None:
+        """Whether the market is open now. None: the broker did not answer, and then no trade is opened."""
         ...
 
 
@@ -245,6 +245,8 @@ class AlpacaConcreteBroker(AlpacaBroker):
                     "Alpaca refused the keys; check ALPACA_API_KEY and ALPACA_API_SECRET_KEY in .env"
                 ) from exc
             raise RuntimeError(f"Alpaca answered with error {exc.status_code}; try again later") from exc
+        except OSError as exc:  # every connection error and timeout of the library
+            raise ConnectionError("Alpaca could not be reached; check the internet connection") from exc
         _require_paper_account(acct.account_number)
         if acct.account_number != self._account_id:
             raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")
@@ -371,15 +373,14 @@ class AlpacaConcreteBroker(AlpacaBroker):
             "open_order_ids": open_ids,
         }
 
-    def is_market_open(self) -> bool:
-        """True if market is currently open (RTH or GTH). Used to gate trading."""
+    def is_market_open(self) -> bool | None:
         try:
             client = self._client()
             clock = client.get_clock()
             return clock.is_open
         except Exception:  # noqa: BLE001
-            self._log.warning("broker_clock_unavailable default_closed")
-            return False
+            self._log.warning("broker_clock_unavailable")
+            return None
 
 
 def option_details(symbol: str) -> tuple[datetime | None, float | None, str | None]:

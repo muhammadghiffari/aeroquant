@@ -252,6 +252,19 @@ def test_the_market_is_open_in_new_york_hours_only():
     assert not broker.is_market_open()
 
 
+@pytest.mark.parametrize(("late", "gone"), [(-1, False), (0, True)])
+def test_an_option_ends_at_its_last_trading_moment(late, gone):
+    clock = SimpleNamespace(now=NOW)
+    broker = SimBroker([], quotes=lambda: QUOTES, clock=lambda: clock.now)
+    broker.submit_order(spread(), "a")
+    clock.now = datetime(2026, 10, 9, 20, tzinfo=timezone.utc) + timedelta(seconds=late)
+    assert (held(broker) == {}) is gone
+    if gone:
+        with pytest.raises(ValueError, match="refused: the option has expired"):
+            broker.submit_order(spread(limit=0.60, opening=False), "b")
+        assert broker.find_order_by_client_order_id("b") is None
+
+
 # --- only the real adapter -------------------------------------------------------------
 
 

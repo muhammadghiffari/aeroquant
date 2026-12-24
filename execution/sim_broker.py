@@ -57,6 +57,8 @@ class SimBroker(AlpacaBroker):
             raise ValueError("refused: only limit orders are accepted")
         if self.find_order_by_client_order_id(idempotency_key):
             raise ValueError(f"refused: client order ID {idempotency_key} was used already")
+        if any(self._expired(leg.symbol) for leg in order_data.legs or [order_data]):
+            raise ValueError("refused: the option has expired")
         sent = self._state["sent"]
         event = self._script[sent] if sent < len(self._script) else SimEvent(kind="fill")
         self._state["sent"] += 1
@@ -106,6 +108,10 @@ class SimBroker(AlpacaBroker):
             ratio * (quotes[symbol][1] if side == "buy" else -quotes[symbol][0]) for symbol, side, ratio in legs
         ), 4)
 
+    def _expired(self, symbol: str) -> bool:
+        end = option_details(symbol)[0]
+        return end is not None and self._clock() >= end
+
     def _save(self) -> None:
         if self._state_path:
             temporary = self._state_path.with_suffix(".tmp")
@@ -138,7 +144,8 @@ class SimBroker(AlpacaBroker):
     def get_positions(self) -> list[BrokerPosition]:
         quotes, positions = self._quotes(), []
         for symbol, quantity in self._state["held"].items():
-            if quantity:
+            # shortcut: the value of an expired option is not worked out, add it when a replay must go past expiry
+            if quantity and not self._expired(symbol):
                 mark = round(sum(quotes[symbol]) / 2, 4) if symbol in quotes else None
                 expiration, strike, kind = option_details(symbol)
                 positions.append(BrokerPosition(

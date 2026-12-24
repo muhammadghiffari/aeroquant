@@ -530,3 +530,115 @@ def test_a_position_closed_by_hand_in_the_last_hour_raises_no_alarm(tmp_path):
     market.broker._state["held"] = {}
     market.look(at=DEADLINE - timedelta(minutes=55))
     assert by_hand(market) == []
+
+
+# --- a trade that was changed outside this program ----------------------------------------------
+
+
+def bought_leg_gone(tmp_path, script=()):
+    """The bought leg was closed by hand; the sold one is left without protection, three days before expiry."""
+    market = Market(tmp_path, script)
+    market.look()
+    del market.broker._state["held"][LONG]
+    return market
+
+
+def left_over(caplog):
+    return [r.levelname for r in caplog.records if "left without its protection" in r.getMessage()]
+
+
+def test_a_sold_leg_left_over_from_a_changed_trade_is_bought_back_at_once(tmp_path, caplog):
+    market = bought_leg_gone(tmp_path)
+    assert market.look() is True and market.closes == []  # the broker's list may only be late
+    assert market.look() is False
+    (close,) = market.closes
+    assert market.held == {} and close.legs == [(SHORT, "BUY", 1)] and close.quantity == 2
+    assert close.limit_price == pytest.approx(1.01 * 1.05) and close.cycle_id == "c1"
+    assert left_over(caplog) == ["ERROR"] and SHORT in market.texts
+    assert "Not opened by this program" not in market.texts
+
+
+def test_a_list_without_the_bought_leg_for_a_moment_changes_nothing(tmp_path, monkeypatch, caplog):
+    market = Market(tmp_path)
+    market.look()
+    real = market.broker.get_positions
+    monkeypatch.setattr(market.broker, "get_positions", lambda: [p for p in real() if p.symbol != LONG])
+    for minutes in (1, 2, 5):
+        market.look(at=NOW + timedelta(minutes=6 + minutes))
+    monkeypatch.undo()
+    market.look()
+    assert market.closes == [] and market.held == {SHORT: -2, LONG: 2} and left_over(caplog) == []
+
+
+def test_a_list_that_changes_again_starts_the_wait_again(tmp_path):
+    market = bought_leg_gone(tmp_path)
+    market.look()
+    market.broker._state["held"][SHORT] = -1  # one of the two was bought back by hand as well
+    market.look()
+    assert market.closes == []
+    market.look()
+    assert [o.quantity for o in market.closes] == [1] and market.held == {}
+
+
+def test_after_a_restart_the_sold_leg_is_bought_back_once(tmp_path, monkeypatch, caplog):
+    market = bought_leg_gone(tmp_path)
+    monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    market.look()
+    market.look()
+    assert market.store.orders("PA-SIM")[0].status == "closed_elsewhere" and market.closes == []
+    monkeypatch.undo()
+    market.monitor = PositionMonitor(market.broker, market.store, clock=lambda: market.now)
+    assert market.look() is True and market.closes == []  # the new process has to see it for five minutes too
+    assert market.look() is False
+    assert market.held == {} and len(market.closes) == 1 and left_over(caplog) == ["ERROR", "ERROR"]
+
+
+@pytest.mark.parametrize("lost", ["lost_before", "lost_after"])
+def test_a_lost_buy_back_is_never_sent_twice(tmp_path, monkeypatch, lost):
+    market = bought_leg_gone(tmp_path, [{"kind": "fill"}, {"kind": lost}])
+    market.look()
+    before = market.broker.get_positions()
+    monkeypatch.setattr(market.broker, "get_positions", lambda: before)  # the list stays behind the orders
+    market.look()
+    market.look(at=market.now + timedelta(seconds=30))
+    market.look(at=market.now + timedelta(seconds=30))
+    monkeypatch.undo()
+    market.look()
+    assert market.held == {} and [o.client_order_id for o in market.closes] == [f"stray-{SHORT}-close-1"]
+
+
+def test_a_buy_back_that_is_not_filled_is_tried_again_at_a_higher_price(tmp_path):
+    market = bought_leg_gone(tmp_path, [{"kind": "fill"}, {"kind": "no_fill"}])
+    for _ in range(3):
+        market.look()
+    assert market.held == {} and [o.status for o in market.closes] == ["canceled", "filled"]
+    assert market.closes[1].limit_price > market.closes[0].limit_price
+
+
+def test_without_a_price_the_sold_leg_is_not_bought_back_and_the_owner_is_asked(tmp_path, caplog):
+    market = bought_leg_gone(tmp_path)
+    market.quotes = {}
+    for _ in range(3):
+        assert market.look() is True
+    (text,) = by_hand(market)
+    assert market.closes == [] and text.startswith(f"No price for {SHORT}") and "6 October" in text
+    market.quotes = {SHORT: (3.00, 3.02)}
+    assert market.look() is False and market.held == {}
+
+
+def test_at_night_the_sold_leg_waits_for_the_session(tmp_path):
+    market = bought_leg_gone(tmp_path)
+    night = NOW + timedelta(hours=8)  # 18:30 in New York
+    market.look(at=night)
+    market.look(at=night + timedelta(minutes=6))
+    assert market.closes == [] and by_hand(market) == []
+    market.look(at=NOW + timedelta(days=1))
+    assert market.held == {} and len(market.closes) == 1
+
+
+def test_a_bought_leg_that_is_left_over_is_left_alone(market, caplog):
+    market.look()
+    del market.broker._state["held"][SHORT]
+    for _ in range(4):
+        assert market.look() is True
+    assert market.closes == [] and market.held == {LONG: 2} and left_over(caplog) == []

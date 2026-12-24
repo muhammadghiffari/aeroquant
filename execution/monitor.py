@@ -137,6 +137,13 @@ class PositionMonitor:
                 expected[symbol] = expected.get(symbol, 0) + (1 if side == "BUY" else -1) * ratio * quantity
         return expected
 
+    def open_contracts(self) -> int:
+        """Open trades, counted in contracts. Every sold leg that no trade here explains counts on its own."""
+        expected = self._expected()
+        unknown = sum(
+            max(0, expected.get(p.symbol, 0) - p.quantity) for p in self._broker.get_positions() if p.quantity < 0)
+        return sum(quantity for _, quantity in self._held().values()) + unknown
+
     def _lasts(self, key: tuple, what: object = None) -> bool:
         """True if the broker's list has differed in the same way for some minutes."""
         since, before = self._mismatch_since.get(key, (None, None))
@@ -164,19 +171,25 @@ class PositionMonitor:
             if opened.status not in FINISHED or any(o.status not in FINISHED | {"saved"} for o in closes):
                 continue  # an order is still working
             if missing:
-                if self._lasts(("spread", opened.client_order_id)):
-                    self._attempt(opened.cycle_id, lambda job=(opened, closes): self._let_go(*job))
+                listed = {symbol: positions[symbol].quantity if symbol in positions else 0 for symbol, _, _ in opened.legs}
+                if self._lasts(("spread", opened.client_order_id), listed):
+                    self._attempt(opened.cycle_id, lambda job=(opened, closes, listed): self._let_go(*job))
                 continue
             self._mismatch_since.pop(("spread", opened.client_order_id), None)
             self._attempt(opened.cycle_id, lambda job=(opened, quantity, closes, positions): self._close_spread(*job))
 
-    def _let_go(self, opened: OrderRecord, closes: list[OrderRecord]) -> None:
+    def _let_go(self, opened: OrderRecord, closes: list[OrderRecord], listed: dict[str, int]) -> None:
         """The broker does not list this position any more."""
         # The closing order goes first: after a stop in between, the next start still finds the opening.
         for order in closes:
             if order.status == "saved" and not self._never_arrived(order):
                 return
         self._store.save_order(opened.model_copy(update={"status": "closed_elsewhere"}))
+        # What is left was listed like this for the whole wait, so it does not wait a second time.
+        since, _ = self._mismatch_since[("spread", opened.client_order_id)]
+        expected = self._expected()
+        for symbol, quantity in listed.items():
+            self._mismatch_since[("leg", symbol)] = (since, quantity - expected.get(symbol, 0))
         if not self._expired(opened):
             self._event(opened.cycle_id, "position", "The position was changed outside this program")
 
@@ -255,6 +268,9 @@ class PositionMonitor:
         # Read again: the spreads above may just have been closed.
         positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
         expected, strays, short_ends = self._expected(), [], []
+        # Sold in a trade that was changed outside this program: what protected it may be gone.
+        sold = {leg[0]: order.cycle_id for order in orders if order.status == "closed_elsewhere"
+                for leg in order.legs if leg[1] == "SELL"}
         for symbol, position in positions.items():
             extra = position.quantity - expected.get(symbol, 0)
             expired = now >= position.expiration
@@ -283,20 +299,30 @@ class PositionMonitor:
                     self._attempt(order.cycle_id, lambda order=order: self._never_arrived(order))
         if not strays:
             return
-        names = ", ".join(sorted(leg.symbol for leg in strays))
-        self._event(self._last_cycle(), "position", f"Not opened by this program, closed before expiry: {names}")
+        left_over = {leg.symbol: sold[leg.symbol] for leg in strays if leg.quantity < 0 and leg.symbol in sold}
+        for symbol, cycle_id in left_over.items():
+            self._event(cycle_id, "error", f"The trade was changed outside this program and {symbol} was left without "
+                        "its protection: it is bought back now, or as soon as the market is open")
+        names = ", ".join(sorted(leg.symbol for leg in strays if leg.symbol not in left_over))
+        if names:
+            self._event(self._last_cycle(), "position", f"Not opened by this program, closed before expiry: {names}")
         unpriced = {leg.symbol for leg in strays if leg.mark_price is None or not math.isfinite(leg.mark_price)}
         for leg in strays:
-            if leg.symbol in unpriced and now >= leg.expiration - FORCE_CLOSE_BEFORE and in_session(now):
-                self._cannot_close(self._last_cycle(), f"No price for {leg.symbol}", leg.symbol)
+            due = leg.symbol in left_over or now >= leg.expiration - FORCE_CLOSE_BEFORE
+            if leg.symbol in unpriced and due and in_session(now):
+                self._cannot_close(left_over.get(leg.symbol, self._last_cycle()), f"No price for {leg.symbol}", leg.symbol)
         # Buy back what was sold first. What was bought may protect it, unless it ends before the sold one does.
         ready = [
             leg for leg in strays if leg.symbol not in unpriced
             and (leg.quantity < 0 or all(end > leg.expiration for end in short_ends))
         ]
         guard = ForceCloseGuard(dte_threshold_hours=FORCE_CLOSE_BEFORE / timedelta(hours=1))
-        for close in guard.assess(ready, now):
-            if not self._may_send(self._last_cycle(), True, close.symbol):
+        at_once = ForceCloseGuard(dte_threshold_hours=math.inf)
+        for close in at_once.assess([leg for leg in ready if leg.symbol in left_over], now) + guard.assess(
+            [leg for leg in ready if leg.symbol not in left_over], now
+        ):
+            cycle_id = left_over.get(close.symbol, self._last_cycle())
+            if not self._may_send(cycle_id, True, close.symbol):
                 return
             parent = f"stray-{close.symbol}"
             earlier = [o for o in orders if o.parent == parent]
@@ -308,7 +334,7 @@ class PositionMonitor:
             })
             order = OrderRecord(
                 account_id=self._broker.account_id, client_order_id=close.idempotency_key,
-                cycle_id=self._last_cycle(), purpose="close", parent=parent, reason="forced_close",
+                cycle_id=cycle_id, purpose="close", parent=parent, reason="forced_close",
                 quantity=close.quantity, limit_price=close.limit_price, created_at=now,
                 legs=[(close.symbol, "BUY" if buy else "SELL", 1)],
                 expires_at=now + CLOSE_ORDER_LIFETIME,

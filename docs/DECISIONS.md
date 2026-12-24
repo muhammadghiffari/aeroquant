@@ -61,3 +61,7 @@ One line for each decision: what, why, and what it costs if it is wrong.
 ## Task 7
 - The report is made from the saved cycle only and loads nothing from outside. If the prices are generated, it says so at the top.
 - A test compares `docs/sample-report.html` with a new run, so the sample cannot get old without notice.
+
+## Task 8
+- Days to expiry are calendar days, like in the expected move. The old code moved that many rows, so 3 days on a Thursday became 5 days. If the day is not a trading day, there is no trade, because no option expires then.
+- The unused `width_pct` is deleted. A file with an empty cell, a double date or a price of zero is refused, not repaired.

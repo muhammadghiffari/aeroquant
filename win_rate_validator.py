@@ -1,109 +1,93 @@
 """
-AeroQuant -- Empirical win-rate / breakeven validator for the Iron Condor selection rule.
+How often did the price stay between the short strikes until expiry?
 
-PURPOSE
--------
-The PRD's SL/TP calibration in §8 (50% TP / 125% SL, revised 2.4) implies a specific
-breakeven win rate. This script does NOT assume a win rate -- it computes one from
-YOUR actual historical strike-selection logic (§5.1's Expected-Move-based placement)
-against real underlying + IV history, so the number going into the pitch deck is
-measured, not guessed (unlike the Monte Carlo illustration used in chat, which used
-an assumed 62-75% range).
+    python win_rate_validator.py prices.csv
 
-INPUT YOU NEED TO SUPPLY (see load_data() below):
-  - Daily (or intraday) underlying close series for the trading window you want to
-    backtest against (Tier 1: SPY as XSP proxy per §12; Tier 2: Tradier SPX chain
-    if available; Tier 3: yfinance ^GSPC for pre-kickoff historical depth).
-  - Daily ATM IV or HV30 proxy, to replicate the EM% calculation from §5.1.
+The CSV has the columns date, close and vix, one row for each trading day: closes of the
+S&P 500 and of the VIX, which is the volatility in percent. Nothing is downloaded.
 
-This does NOT hit any network -- it's a pure function of whatever DataFrame you load.
-Wire load_data() to your actual Day-0 pipeline (the IV snapshot cron / EOD pull).
+This is a rough check, not a test of the strategy. It uses VIX in place of real option
+prices, holds every trade to expiry, and leaves out the stop, the early close and all costs.
 """
+
+import argparse
+import sys
 
 import numpy as np
 import pandas as pd
 
 
+def load_data(path) -> tuple[pd.Series, pd.Series]:
+    """Closes and volatility (0.18 = 18%), by date. A file with a hole or a strange value is refused."""
+    table = pd.read_csv(path)
+    if not {"date", "close", "vix"} <= set(table.columns):
+        raise ValueError("the CSV needs the columns date, close, vix")
+    if table[["date", "close", "vix"]].isna().any().any():
+        raise ValueError("the CSV has an empty cell")
+    table = table.assign(date=pd.to_datetime(table["date"])).set_index("date").sort_index()
+    if table.index.has_duplicates:
+        raise ValueError("a date comes twice in the CSV")
+    numbers = table[["close", "vix"]].astype(float)
+    if not (np.isfinite(numbers) & (numbers > 0)).all().all():
+        raise ValueError("every close and vix must be a number above zero")
+    return numbers["close"], numbers["vix"] / 100
+
+
 def expected_move_pct(iv_annualized: float, dte: int) -> float:
-    """EM% approximation: sigma * sqrt(dte/365), matching §5.1's ATM-straddle-cost logic
-    closely enough for backtest strike placement (exact ATM straddle price backtest
-    requires real option chain history, which most vendors don't retain -- this is
-    the standard practitioner approximation used when only IV + spot history exists)."""
+    """The usual size of a move in this many calendar days, as a part of the price."""
     return iv_annualized * np.sqrt(dte / 365.0)
 
 
-def backtest_win_rate(
-    underlying: pd.Series,      # daily close, indexed by date
-    iv: pd.Series,               # daily ATM IV (annualized, e.g. 0.18 = 18%), same index
-    dte: int,                    # holding period in calendar days to test (e.g. 3 for mid-band)
-    short_strike_em_mult: float, # how far OTM to place short strikes, in units of EM%
-                                   # e.g. 1.0 = short strike at the edge of the 1-EM% expected range
-    width_pct: float = 0.02,     # spread width as % of spot (tune to match XSP tick sizes)
-) -> dict:
+def backtest_win_rate(underlying: pd.Series, iv: pd.Series, dte: int, short_strike_em_mult: float) -> dict:
     """
-    For each entry date t, simulate placing a short strike at
-    spot(t) * (1 +/- short_strike_em_mult * EM%(t)), held to t+dte, and check whether
-    the underlying's actual move at t+dte stayed inside the short strikes (= win,
-    condor expires worthless / near max profit) or breached them (= loss).
+    One trade from each day: short strikes at this many expected moves from the price.
+    It wins if the close on the expiry day is between them.
 
-    Returns win_rate, n_trades, and the breakeven win rate implied by your current
-    §8 TP/SL setting, so you can compare them directly.
+    ``dte`` counts calendar days, like the expected move. If the day it leads to is not a
+    trading day, no option expires then and there is no trade.
     """
-    dates = underlying.index
-    wins, total = 0, 0
-    for i, t in enumerate(dates):
-        exit_idx = i + dte
-        if exit_idx >= len(dates):
-            break
-        spot_t = underlying.iloc[i]
-        spot_exit = underlying.iloc[exit_idx]
-        em_pct = expected_move_pct(iv.iloc[i], dte)
-
-        upper_strike = spot_t * (1 + short_strike_em_mult * em_pct)
-        lower_strike = spot_t * (1 - short_strike_em_mult * em_pct)
-
-        stayed_inside = lower_strike <= spot_exit <= upper_strike
-        wins += int(stayed_inside)
+    wins = total = 0
+    for day, spot in underlying.items():
+        expiry = day + pd.Timedelta(days=dte)
+        if expiry not in underlying.index:
+            continue
+        reach = spot * short_strike_em_mult * expected_move_pct(iv[day], dte)
+        wins += int(abs(underlying[expiry] - spot) <= reach)
         total += 1
-
-    win_rate = wins / total if total else float("nan")
-    return {"win_rate": win_rate, "n_trades": total, "dte": dte, "em_mult": short_strike_em_mult}
+    return {
+        "win_rate": wins / total if total else float("nan"), "n_wins": wins, "n_trades": total,
+        "dte": dte, "em_mult": short_strike_em_mult,
+    }
 
 
 def breakeven_win_rate(tp_frac: float, sl_frac: float) -> float:
+    """Part of the trades that must win if a win earns ``tp_frac`` and a loss costs ``sl_frac``."""
     return sl_frac / (sl_frac + tp_frac)
 
 
-def load_data() -> tuple[pd.Series, pd.Series]:
-    """
-    STUB -- wire this to your actual Day-0 data.
-    Example for Tier 1 (SPY as XSP proxy, per PRD §12):
+def main() -> int:
+    parser = argparse.ArgumentParser(description="How often did the price stay between the short strikes?")
+    parser.add_argument("csv", metavar="CSV", help="CSV file with the columns date, close, vix")
+    options = parser.parse_args()
+    try:
+        underlying, iv = load_data(options.csv)
+    except (ValueError, OSError) as exc:
+        print(f"Stopped: {exc}", file=sys.stderr)
+        return 2
 
-        import pandas as pd
-        df = pd.read_csv("your_day0_eod_pull.csv", parse_dates=["date"]).set_index("date")
-        underlying = df["spy_close"]
-        iv = df["atm_iv"]  # from your 15-30min IV snapshot cron, resampled to daily close
-        return underlying, iv
-
-    Raises here on purpose so this script is never silently run on fake data.
-    """
-    raise NotImplementedError(
-        "Wire load_data() to your Day-0 EOD/IV pull before running. "
-        "See PRD §5.1/§12 for the SPY-proxy and IV-cron data sources already planned."
-    )
+    print("VIX is used in place of real option prices.")
+    print(f"Period: {underlying.index[0]:%Y-%m-%d} to {underlying.index[-1]:%Y-%m-%d}, {len(underlying)} trading days\n")
+    print("Days  Expected moves  Stayed inside  Trades")
+    for dte in (1, 2, 3, 5):
+        for em_mult in (0.75, 1.00, 1.25):
+            result = backtest_win_rate(underlying, iv, dte=dte, short_strike_em_mult=em_mult)
+            print(f"{dte:>4}  {em_mult:>14.2f}  {result['win_rate']:>13.1%}  {result['n_trades']:>6}")
+    needed = breakeven_win_rate(0.50, 1.25)
+    print(f"\nWith the current exits (half of the credit, or a loss of 1.25 times it), {needed:.1%} of the trades must win")
+    print("to come out even, before costs. The table holds every trade to expiry, so the two are not the same measure.")
+    print("Trades from days next to each other overlap; they are not independent.")
+    return 0
 
 
 if __name__ == "__main__":
-    underlying, iv = load_data()
-
-    print(f"{'DTE':>4} | {'EM mult':>8} | {'win_rate':>9} | {'n_trades':>9}")
-    print("-" * 40)
-    for dte in [1, 2, 3, 5]:
-        for em_mult in [0.75, 1.00, 1.25]:
-            r = backtest_win_rate(underlying, iv, dte=dte, short_strike_em_mult=em_mult)
-            print(f"{r['dte']:>4} | {r['em_mult']:>8.2f} | {r['win_rate']:>8.1%} | {r['n_trades']:>9}")
-
-    print("\nBreakeven win rate needed at current §8 setting (TP=50%, SL=125%):",
-          f"{breakeven_win_rate(0.50, 1.25):.1%}")
-    print("Compare each row above against this -- any combination below it is net-EV-negative")
-    print("at that DTE/strike-placement choice, before even considering execution costs.")
+    sys.exit(main())

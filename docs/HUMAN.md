@@ -21,3 +21,6 @@ This was never run, because it needs your keys. Nothing here uses real money.
 2. Make a file with real market data in the form of `data_engine/recorded.py`, with `"generated": false`, less than 5 minutes old. The program has no recorder for this. The hard part is one year of XSP implied volatility.
 3. Run `python run_cycle.py --replay <your file> --model live --broker paper --max-usd 1.00` during market hours, and leave it running until it stops.
 4. If it was stopped with a position open, run `python run_cycle.py --broker paper`. It only watches and closes.
+
+## Optional: the validator on real prices
+Make a CSV with the columns `date,close,vix` (daily closes of the S&P 500 and of the VIX), then run `python win_rate_validator.py <file>`. Check that the source allows you to use the data, and do not put the file in the repo if it does not allow sharing.

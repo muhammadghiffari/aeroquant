@@ -329,3 +329,15 @@ class TestSafeRejections:
         chain["contracts"][EXPIRY_STRING]["call"]["580.0"]["symbol"] = "XSP_STUB_CALL"
         candidates = builder().build(state=state_for(chain), mandate=DefaultTradingMandate())
         assert candidates == []
+
+
+def test_no_entry_when_the_forced_close_would_start_at_once(monkeypatch):
+    from data_engine.market_time import last_trading_moment
+    from orchestrator import candidate_builder
+
+    assert candidate_for()
+    left = last_trading_moment(EXPIRY.date()) - AS_OF
+    monkeypatch.setattr(candidate_builder, "FORCE_CLOSE_BEFORE", left)
+    late = builder()
+    assert late.build(state=state_for(), mandate=DefaultTradingMandate()) == []
+    assert "forced close" in late.reason

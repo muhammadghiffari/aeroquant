@@ -105,6 +105,17 @@ def _open_position(
     if not broker.is_market_open():
         note("The market is closed: the order was not sent")
         return
+    # Two spreads with a common contract cancel each other out at the broker, and then neither closes as one order.
+    if not any(order.cycle_id == cycle.cycle_id for order in store.orders(broker.account_id)):
+        wanted = {leg.symbol for leg in cycle.risk_decision.order_intent.legs}
+        try:
+            shared = wanted & PositionMonitor(broker, store, clock=clock).symbols_in_use()
+        except Exception as exc:  # noqa: BLE001 — without an answer nothing is sent, and the watch goes on
+            note(f"The broker did not say what is open, so the order was not sent: {exc}")
+            return
+        if shared:
+            note(f"Already in use by another trade, so the order was not sent: {', '.join(sorted(shared))}")
+            return
     result = OrderDispatcher(broker, clock=clock, store=store, cycle_id=cycle.cycle_id).dispatch(cycle.risk_decision)
     if result.error or result.rejected_reason:
         note(f"Sending the opening order failed: {result.error or result.rejected_reason}")

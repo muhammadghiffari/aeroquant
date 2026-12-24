@@ -26,6 +26,7 @@ class Market:
             legs=[(SHORT, "SELL", 1), (LONG, "BUY", 1)], limit_price=-0.45, created_at=NOW,
             expires_at=NOW + timedelta(minutes=5),
         ))
+        self.monitor = PositionMonitor(self.broker, self.store, clock=lambda: self.now)
         try:
             self.broker.submit_order(spread(quantity), "open-1")
         except (ValueError, ConnectionError):
@@ -35,7 +36,7 @@ class Market:
         if short is not None:
             self.quotes = {SHORT: (short, short), LONG: (long, long)}
         self.now = at or self.now + timedelta(minutes=6)
-        return PositionMonitor(self.broker, self.store, clock=lambda: self.now).run_once()
+        return self.monitor.run_once()
 
     @property
     def held(self):
@@ -174,6 +175,7 @@ def test_a_position_this_program_did_not_open_is_closed_before_expiry(market):
 def test_a_position_closed_by_hand_is_not_closed_again(market):
     market.look()
     market.broker._state["held"] = {}
+    market.look()  # seen for the first time: the broker's list may only be late
     assert market.look(at=DEADLINE - timedelta(hours=5)) is False
     assert market.closes == [] and "outside this program" in market.texts
 
@@ -183,3 +185,133 @@ def test_a_close_accepts_at_least_one_cent_beyond_each_price(market):
     market.quotes = {SHORT: (0.05, 0.06), LONG: (0.00, 0.01)}
     market.look()
     assert market.held == {} and market.closes[0].limit_price == 0.07  # 0.065 - 0, whole cents
+
+
+# --- the broker's list of positions is behind its orders ------------------------------------
+
+
+def test_a_late_list_after_opening_does_not_lose_the_position(market, monkeypatch):
+    monkeypatch.setattr(market.broker, "get_positions", lambda: [])
+    assert market.look(0.90, 0.50, at=NOW + timedelta(seconds=30)) is True
+    monkeypatch.undo()
+    assert market.look(0.40, 0.20, at=NOW + timedelta(seconds=60)) is False
+    assert [o.reason for o in market.closes] == ["take_profit"] and market.held == {}
+
+
+def test_a_late_list_after_closing_closes_nothing_twice(market, monkeypatch):
+    market.look(0.90, 0.50)
+    before = market.broker.get_positions()
+    monkeypatch.setattr(market.broker, "get_positions", lambda: before)
+    closing = DEADLINE - timedelta(hours=5)
+    for seconds in (0, 30, 60):
+        assert market.look(at=closing + timedelta(seconds=seconds)) is True
+    monkeypatch.undo()
+    assert market.look(at=closing + timedelta(seconds=90)) is False
+    assert market.held == {} and [o.client_order_id for o in market.closes] == ["open-1-close-1"]
+
+
+def test_a_late_list_after_closing_a_leg_closes_nothing_twice(market, monkeypatch):
+    """The leg was already known as unknown for a long time, so only its own fill can start a new wait."""
+    other = "XSP261009C00610000"
+    market.look(0.40, 0.20)
+    market.broker._state["held"], market.quotes = {other: -1}, {other: (0.30, 0.32)}
+    market.look()
+    before = market.broker.get_positions()
+    monkeypatch.setattr(market.broker, "get_positions", lambda: before)
+    for seconds in (0, 30, 60):
+        market.look(at=DEADLINE - timedelta(hours=5) + timedelta(seconds=seconds))
+    monkeypatch.undo()
+    assert market.held == {} and len(market.closes) == 2
+
+
+# --- one fault must not stop the rest -------------------------------------------------------
+
+
+def broken_order(market, status="accepted"):
+    market.store.save_order(OrderRecord(
+        account_id="PA-SIM", client_order_id="other", cycle_id="c1", purpose="open", quantity=1, status=status,
+        legs=[("XSP261009C00610000", "SELL", 1)], limit_price=-0.4, created_at=NOW,
+        expires_at=NOW + timedelta(minutes=5), broker_order_id="gone"))
+
+
+def test_an_order_that_cannot_be_looked_up_does_not_stop_the_other_closes(market, monkeypatch):
+    broken_order(market)
+    real = market.broker.get_order
+
+    def get_order(order_id):
+        if order_id == "gone":
+            raise ConnectionError("no answer for this one")
+        return real(order_id)
+    monkeypatch.setattr(market.broker, "get_order", get_order)
+    assert market.look(0.90, 0.50, at=DEADLINE - timedelta(hours=5)) is True
+    assert market.held == {} and "no answer for this one" in market.texts
+
+
+def test_an_order_the_broker_does_not_know_any_more_ends(market):
+    broken_order(market)
+    market.look(0.90, 0.50)
+    assert market.store.orders("PA-SIM")[1].status == "not_found" and "does not know" in market.texts
+    assert market.look(0.40, 0.20) is False
+
+
+def test_a_close_that_fails_does_not_stop_the_next_one(market, monkeypatch):
+    calls = {"XSP261009C00610000": -1, "XSP261009C00615000": 1}
+    market.broker._state["held"].update(calls)
+    market.quotes.update({symbol: (0.3, 0.3) for symbol in calls})
+    market.store.save_order(OrderRecord(
+        account_id="PA-SIM", client_order_id="open-2", cycle_id="c1", purpose="open", quantity=1, status="filled",
+        legs=[("XSP261009C00610000", "SELL", 1), ("XSP261009C00615000", "BUY", 1)], limit_price=-0.4, filled_qty=1,
+        filled_price=-0.4, created_at=NOW - timedelta(hours=1), expires_at=NOW, broker_order_id="b"))
+    real = market.monitor._close_spread
+
+    def close(opened, *rest):
+        if opened.client_order_id == "open-1":
+            raise ValueError("something is wrong with this one")
+        real(opened, *rest)
+    monkeypatch.setattr(market.monitor, "_close_spread", close)
+    market.look(at=DEADLINE - timedelta(hours=5))
+    assert market.held == {SHORT: -2, LONG: 2} and "something is wrong" in market.texts
+
+
+# --- single legs ----------------------------------------------------------------------------
+
+
+def only(market, **legs):
+    """Leave the account with these contracts only, none of them opened by this program."""
+    market.look(0.40, 0.20)
+    market.broker._state["held"] = {symbol: quantity for symbol, (quantity, _) in legs.items()}
+    market.quotes = {symbol: quotes for symbol, (_, quotes) in legs.items()}
+
+
+def test_a_single_leg_in_a_wide_market_is_closed_with_a_rising_price(market):
+    other = "XSP261009C00610000"
+    only(market, **{other: (-1, (0.05, 0.15))})
+    for step in range(12):
+        market.look(at=DEADLINE - timedelta(hours=6) + timedelta(minutes=6 * step))
+    limits = [o.limit_price for o in market.closes[1:]]
+    assert market.held == {} and limits == sorted(limits) and limits[-1] >= 0.15
+
+
+def test_a_cheap_long_leg_is_sold_for_one_cent_less(market):
+    other = "XSP261009C00610000"
+    only(market, **{other: (1, (0.03, 0.05))})  # middle 0.04; 5% less is 0.038
+    market.look()
+    market.look(at=DEADLINE - timedelta(hours=5))
+    assert market.held == {} and market.closes[1].limit_price == pytest.approx(0.03)
+
+
+def test_a_long_leg_is_kept_until_the_short_one_is_gone(market):
+    short, long = "XSP261009C00610000", "XSP261009C00615000"
+    only(market, **{short: (-1, (0.05, 0.15)), long: (1, (0.03, 0.05))})
+    for step in range(12):
+        market.look(at=DEADLINE - timedelta(hours=6) + timedelta(minutes=6 * step))
+        assert short not in market.held or market.held.get(long) == 1
+    assert market.held == {}
+
+
+def test_a_forced_close_does_not_need_the_calendar_of_the_broker(market, monkeypatch):
+    monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    market.look(0.40, 0.20)
+    assert market.held != {}  # taking profit can wait
+    market.look(at=DEADLINE - timedelta(hours=5))
+    assert market.held == {}

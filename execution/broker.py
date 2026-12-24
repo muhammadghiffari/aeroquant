@@ -22,6 +22,7 @@ from enum import Enum
 from typing import TYPE_CHECKING
 
 from alpaca.trading.requests import GetOrderByIdRequest
+from requests.adapters import HTTPAdapter
 
 from data_engine.market_time import last_trading_moment
 from data_engine.options_pricing import parse_occ_symbol
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger("aeroquant.broker")
 
 PAPER_URL = "https://paper-api.alpaca.markets"
+TIMEOUT_SECONDS = 15.0
 
 SCHEMA_VERSION = "2.6.0"
 
@@ -184,6 +186,11 @@ class AlpacaBroker(ABC):
         ...
 
 
+class _TimeLimit(HTTPAdapter):
+    def send(self, request, **options):  # type: ignore[override]
+        return super().send(request, **options | {"timeout": options.get("timeout") or TIMEOUT_SECONDS})
+
+
 class AlpacaConcreteBroker(AlpacaBroker):
     """
     Concrete Alpaca Paper Trading implementation.
@@ -223,6 +230,9 @@ class AlpacaConcreteBroker(AlpacaBroker):
                 paper=True,
                 url_override=self._base_url,
             )
+            # The SDK sets no time limit. A silent connection would then stop the forced close.
+            for prefix in ("https://", "http://"):
+                self._sdk_client._session.mount(prefix, _TimeLimit())
         return self._sdk_client
 
     def get_account(self) -> AccountSnapshot:

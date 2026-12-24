@@ -158,3 +158,35 @@ def test_position_snapshot_parses_occ_option_metadata():
     assert position.position_type == "put"
     assert position.strike == 550.0
     assert position.expiration.isoformat() == "2024-12-05T21:00:00+00:00"  # 16:00 in New York
+
+
+def test_a_silent_connection_ends(monkeypatch):
+    """Without a time limit, one silent answer would stop the watch, and with it the forced close."""
+    import socket
+
+    from execution import broker as module
+
+    monkeypatch.setattr(module, "TIMEOUT_SECONDS", 0.2)
+    with socket.create_server(("127.0.0.1", 0)) as silent:
+        broker = _broker()
+        broker._client()._base_url = f"http://127.0.0.1:{silent.getsockname()[1]}"
+        with pytest.raises(module.BrokerSnapshotUnavailable):
+            broker.get_positions()
+
+
+def test_the_buying_power_is_without_borrowed_money():
+    broker = _broker()
+    broker._sdk_client = MagicMock()
+    broker._sdk_client.get_account.return_value = SimpleNamespace(
+        account_number="PA-1", options_buying_power="60000", buying_power="200000", cash="1", portfolio_value="1",
+        equity="100000", last_equity="100000")
+    assert broker.get_account().buying_power == 60_000
+
+
+def test_the_legs_of_an_order_are_asked_for():
+    broker = _broker()
+    broker._sdk_client = MagicMock()
+    broker._sdk_client.get_order_by_id.side_effect = RuntimeError("stop here")
+    with pytest.raises(Exception, match="lookup failed"):
+        broker.get_order("1")
+    assert broker._sdk_client.get_order_by_id.call_args.kwargs["filter"].nested is True

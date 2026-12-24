@@ -191,3 +191,83 @@ def test_two_runs_in_the_same_second_get_their_own_folder(tmp_path):
     moment = datetime(2026, 10, 6, 14, 30, tzinfo=timezone.utc)
     first, second = run_cycle.new_folder(tmp_path, moment), run_cycle.new_folder(tmp_path, moment)
     assert first != second and first.is_dir() and second.is_dir()
+
+
+# --- the gates just before an order is sent -------------------------------------------------
+
+
+def approved_cycle(tmp_path):
+    """An approved cycle for which nothing was sent yet, with an empty account."""
+    from execution.sim_broker import SimBroker
+
+    replay("approved", tmp_path / "first")
+    cycle, _, _ = reopen(tmp_path / "first")
+    store = SqliteCyclePersistence(tmp_path / "empty.db")
+    now = [cycle.completed_at]
+    quotes = {leg.symbol: (leg.bid_price, leg.ask_price) for leg in cycle.risk_proposal.spread.legs}
+    broker = SimBroker([], quotes=lambda: quotes, clock=lambda: now[0])
+    return cycle, broker, store, now
+
+
+def test_an_approved_cycle_is_sent(tmp_path):
+    cycle, broker, store, now = approved_cycle(tmp_path)
+    run_cycle._open_position(cycle, broker, store, lambda: now[0])
+    assert len(broker.get_positions()) == 4
+
+
+def test_a_cycle_that_was_not_saved_is_not_sent(tmp_path):
+    cycle, broker, store, now = approved_cycle(tmp_path)
+    run_cycle._open_position(cycle.model_copy(update={"persisted": False}), broker, store, lambda: now[0])
+    assert broker.get_positions() == [] and store.orders("PA-SIM") == []
+
+
+def test_nothing_is_opened_while_the_market_is_closed(tmp_path, monkeypatch):
+    cycle, broker, store, now = approved_cycle(tmp_path)
+    monkeypatch.setattr(broker, "is_market_open", lambda: False)
+    run_cycle._open_position(cycle, broker, store, lambda: now[0])
+    assert broker.get_positions() == [] and store.orders("PA-SIM") == []
+
+
+def test_the_news_analyst_can_stop_the_trade(tmp_path):
+    class Alarm(ScriptedGateway):
+        def generate(self, **request):
+            answer = super().generate(**request)
+            report = answer[0] if isinstance(answer, tuple) else answer
+            if hasattr(report, "circuit_breaker_active"):
+                report = report.model_copy(update={
+                    "circuit_breaker_active": True, "circuit_breaker_reason": "central bank decision today"})
+                return (report, *answer[1:]) if isinstance(answer, tuple) else report
+            return answer
+    outcome = replay("approved", tmp_path, Alarm(MODELS / "approved.json"))
+    assert outcome.decision != "approved" and "central bank" in outcome.reason
+    assert reopen(tmp_path)[1] == []
+
+
+def test_a_second_trade_never_shares_a_contract_with_an_open_one(tmp_path, monkeypatch):
+    """Two spreads with a common contract cancel each other out at the broker and cannot be closed as one order."""
+    import tools.make_day as maker
+
+    def day(name, start, spot, later=()):
+        monkeypatch.setattr(maker, "SPOT", spot)
+        path = tmp_path / name
+        path.write_text(json.dumps(maker.make_day(name, start=start, later=later)), encoding="utf-8")
+        return run_cycle.replay(path, ScriptedGateway(MODELS / "approved.json"), tmp_path / "run")
+
+    assert day("a.json", maker.START, 600.0).still_open
+    second = maker.START + timedelta(hours=2)
+    last = datetime(2026, 10, 8, 19, 30, tzinfo=timezone.utc)
+    outcome = day("b.json", second, 595.0, ((second + timedelta(hours=1), 595.0, 0.23), (last, 595.0, 0.23)))
+    _, orders, _ = reopen(tmp_path / "run")
+    assert [(o.purpose, len(o.legs)) for o in orders] == [("open", 4), ("close", 4)]
+    notes = SqliteCyclePersistence(tmp_path / "run" / "cycles.db").events("PA-SIM", outcome.cycle.cycle_id)
+    assert outcome.still_open is False and any("Already in use" in note["text"] for note in notes)
+
+
+def test_without_an_answer_about_open_positions_nothing_is_sent(tmp_path, monkeypatch):
+    cycle, broker, store, now = approved_cycle(tmp_path)
+
+    def fail():
+        raise ConnectionError("offline")
+    monkeypatch.setattr(broker, "get_positions", fail)
+    run_cycle._open_position(cycle, broker, store, lambda: now[0])
+    assert store.orders("PA-SIM") == []

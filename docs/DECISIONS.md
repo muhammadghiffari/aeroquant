@@ -65,3 +65,10 @@ One line for each decision: what, why, and what it costs if it is wrong.
 ## Task 8
 - Days to expiry are calendar days, like in the expected move. The old code moved that many rows, so 3 days on a Thursday became 5 days. If the day is not a trading day, there is no trade, because no option expires then.
 - The unused `width_pct` is deleted. A file with an empty cell, a double date or a price of zero is refused, not repaired.
+
+## After the independent review
+- A new trade is not sent if one of its contracts is held already or is part of a working order. At the broker, two spreads with a common contract cancel each other out, and then neither can close as one order. Cost if wrong: a trade that would have been fine is missed.
+- If the broker's positions do not fit the saved orders, nothing is decided until that has lasted 5 minutes. A fill starts the wait again for its contracts. Nobody could check here how late the real list can be; if it can be more than 5 minutes, raise `MISMATCH_MUST_LAST`. Changed test: a position closed by hand is now noticed in the second look, not in the first.
+- Every call to Alpaca ends after 15 seconds without an answer. The SDK has no limit of its own.
+- A fault with one order or one position is noted, and the others go on. An order the broker does not know any more ends after its lifetime.
+- A single leg now closes with the same rising price as a whole spread. While an unknown short leg is open, no unknown long leg is sold, because it may be its protection.

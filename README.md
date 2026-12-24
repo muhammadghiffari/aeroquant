@@ -48,7 +48,7 @@ The agents are the four boxes from the analysts to the chief. Everything else is
 
 - **A model can only choose or refuse.** Python makes the possible trade. The chief can take it or skip it, and cannot change a contract, the size, the price or the account.
 - **Every trade has a largest possible loss.** It is known before the order goes out. All legs go out as one limit order.
-- **No trade reaches expiry.** The monitor closes it before that, and never asks a model.
+- **Trades are closed before expiry.** The monitor starts the forced close 25 hours before it, and never asks a model. See the limits below.
 - **A stop in the middle does no harm.** Every step is saved in SQLite. An order is saved before it is sent, and a restart does not send it twice.
 - **Missing or old data means no trade.** No price is made up to fill a gap.
 
@@ -76,7 +76,9 @@ python run_cycle.py --replay fixtures/days/approved.json --model live --max-usd 
 python win_rate_validator.py prices.csv          # your own CSV: date, close, vix
 ```
 
-`--model live` asks real models and needs a key in `.env`. A call that could pass the spending limit is not made. `--broker paper` uses an Alpaca paper account, and the program stops if the account or the address is a live one. `docs/HUMAN.md` lists what this needs.
+`--model live` asks real models and needs a key in `.env`. A call that could pass the spending limit is not made. `--broker paper` uses an Alpaca paper account, and the program stops if the account or the address is a live one. `docs/HUMAN.md` lists what this needs. **`--broker paper` also closes option positions in that account that it did not open**, so use an account of its own.
+
+Each replay starts in a new folder below `state/`. To go on with a run that was stopped, give its folder: `--state state/<folder>`.
 
 ## Limits
 - `--model live` and `--broker paper` are tested with stand-ins only. They have not been run against the real services.

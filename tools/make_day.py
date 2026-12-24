@@ -112,7 +112,7 @@ THURSDAY = START + 2 * DAY
 DAYS = {
     "approved": make_day(
         "A calm market: the trade is approved and closed with a profit",
-        later=((START + 3 * HOUR, 600.5, 0.23), (START + DAY, 601.0, 0.21), (START + 2 * DAY, 600.0, 0.18)),
+        later=((START + 3 * HOUR, 600.5, 0.23), (START + DAY, 601.0, 0.21), (START + DAY + 5 * HOUR, 600.0, 0.18)),
     ),
     "stop-loss": make_day(
         "The market falls: the trade is approved and closed with a loss",
@@ -120,7 +120,7 @@ DAYS = {
     ),
     "close-to-expiry": make_day(
         "One day to expiry: the position is closed before it can expire", start=THURSDAY, days_to_expiry=1, iv=0.34,
-        later=((THURSDAY + 3 * HOUR, 599.0, 0.34), (THURSDAY + 6 * HOUR, 599.0, 0.35)),
+        later=((THURSDAY + 3 * HOUR, 599.0, 0.34), (THURSDAY + 5 * HOUR, 599.0, 0.35)),
     ),
     "low-volatility": make_day("Options are cheap: no trade", iv=0.14),
     "wide-spread": make_day("Bid and ask are far apart: no trade", half_spread=0.08),

@@ -1,0 +1,45 @@
+{
+  "volatility_analyst": {
+    "regime": "high_iv",
+    "confidence": 0.8,
+    "rationale": "Implied volatility is near the top of its range for the past year.",
+    "iv_regime_signal": "high"
+  },
+  "macro_analyst": {
+    "sentiment": "neutral",
+    "confidence": 0.7,
+    "key_events": [],
+    "circuit_breaker_active": false
+  },
+  "technical_manager": {
+    "trend": "neutral",
+    "momentum_score": 0.2,
+    "directional_conviction": 0.5,
+    "summary": "Price is flat but has started to slip."
+  },
+  "bull_researcher": {
+    "verdict": "proceed",
+    "score": 0.7,
+    "arguments": [
+      "Options cost more than usual."
+    ],
+    "risk_flags": []
+  },
+  "bear_researcher": {
+    "verdict": "reject",
+    "score": 0.4,
+    "arguments": [
+      "The market has lost some support.",
+      "A fall would cost more than the premium earns."
+    ],
+    "risk_flags": [
+      "The market has lost some support."
+    ]
+  },
+  "chief_strategy_agent": {
+    "proposal_id": "$FIRST",
+    "side": "iron_condor",
+    "rationale": "The premium outweighs the risk today, and the stop limits the damage.",
+    "confidence": 0.65
+  }
+}

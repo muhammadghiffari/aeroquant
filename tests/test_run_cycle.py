@@ -1,0 +1,187 @@
+"""The whole flow from one command, on files."""
+
+import json
+import os
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+import run_cycle
+from evaluation.scripted_gateway import ScriptedGateway
+from evaluation.store import SqliteCyclePersistence
+
+ROOT = Path(__file__).resolve().parents[1]
+DAYS, MODELS = ROOT / "fixtures" / "days", ROOT / "fixtures" / "models"
+
+
+class NoModel:
+    """Every call to a model fails."""
+
+    def generate(self, **_):
+        raise ConnectionError("no model answers")
+
+
+def replay(name, folder, gateway=None):
+    day = DAYS / f"{name}.json" if isinstance(name, str) else name
+    return run_cycle.replay(day, gateway or ScriptedGateway(MODELS / f"{day.stem}.json"), folder)
+
+
+def reopen(folder):
+    store = SqliteCyclePersistence(folder / "cycles.db")
+    cycle = store.latest(run_cycle.SIM_ACCOUNT)
+    return cycle, store.orders(run_cycle.SIM_ACCOUNT), store.events(run_cycle.SIM_ACCOUNT, cycle.cycle_id)
+
+
+@pytest.mark.parametrize(("name", "decision", "closed_because"), [
+    ("approved", "approved", "take_profit"),
+    ("stop-loss", "approved", "stop_loss"),
+    ("close-to-expiry", "approved", "forced_close"),
+    ("low-volatility", "no trade", None),
+    ("wide-spread", "rejected", None),
+    ("old-data", "no trade", None),
+    ("loss-limit", "rejected", None),
+])
+def test_every_day_runs_from_data_to_a_closed_position(tmp_path, name, decision, closed_because):
+    outcome = replay(name, tmp_path)
+    assert (outcome.decision, outcome.still_open) == (decision, False)
+    cycle, orders, _ = reopen(tmp_path)
+    assert cycle.evidence or name == "old-data"
+    if closed_because:
+        assert [(o.purpose, o.reason, o.status, o.filled_qty) for o in orders] == [
+            ("open", "", "filled", 1), ("close", closed_because, "filled", 1)]
+        assert cycle.chief_report and cycle.bull_report and cycle.risk_decision.checks
+    else:
+        assert orders == [] and outcome.reason
+
+
+def test_the_same_day_gives_the_same_result_twice(tmp_path):
+    def everything(folder):
+        replay("approved", folder)
+        cycle, orders, events = reopen(folder)
+        return cycle.model_dump_json(), orders, events
+    assert everything(tmp_path / "one") == everything(tmp_path / "two")
+
+
+def with_script(tmp_path, *events):
+    day = json.loads((DAYS / "approved.json").read_text(encoding="utf-8"))
+    day["broker"] = list(events)
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps(day), encoding="utf-8")
+    return path
+
+
+def test_an_order_that_is_not_filled_ends_without_a_position(tmp_path):
+    outcome = replay(with_script(tmp_path, {"kind": "no_fill"}), tmp_path / "run")
+    _, orders, _ = reopen(tmp_path / "run")
+    assert outcome.still_open is False and [(o.purpose, o.status) for o in orders] == [("open", "canceled")]
+
+
+def test_a_refused_order_ends_without_a_position(tmp_path):
+    outcome = replay(with_script(tmp_path, {"kind": "refuse"}), tmp_path / "run")
+    _, orders, events = reopen(tmp_path / "run")
+    assert outcome.still_open is False and [o.status for o in orders] == ["not_sent"]
+    assert any("refused" in event["text"] for event in events)
+
+
+def test_a_position_is_closed_before_expiry_even_if_every_model_call_fails(tmp_path, monkeypatch):
+    # The first run opens a position and stops there.
+    monkeypatch.setattr(run_cycle, "_watch", lambda *_: True)
+    assert replay("close-to-expiry", tmp_path).still_open
+    monkeypatch.undo()
+    # A later run on the same account, in which no model answers.
+    day = json.loads((DAYS / "close-to-expiry.json").read_text(encoding="utf-8"))
+    later = day["later"][0]
+    day["as_of"] = day["chain"]["as_of"] = later["as_of"]
+    path = tmp_path / "later.json"
+    path.write_text(json.dumps(day), encoding="utf-8")
+    outcome = replay(path, tmp_path, NoModel())
+    cycle, orders, _ = reopen(tmp_path)
+    assert outcome.decision == "no trade" and "no model answers" in outcome.reason
+    assert cycle.is_failure() and outcome.still_open is False
+    assert [(o.purpose, o.reason, o.status) for o in orders] == [
+        ("open", "", "filled"), ("close", "forced_close", "filled")]
+
+
+def test_no_model_is_asked_on_a_day_without_a_candidate(tmp_path):
+    assert "volatility is too low" in replay("low-volatility", tmp_path, NoModel()).reason
+
+
+# --- the command itself ----------------------------------------------------------------
+
+
+def command(*arguments, **environment):
+    names = ("SYSTEMROOT", "PATH", "TEMP", "TMP", "HOME", "USERPROFILE")
+    clean = {name: os.environ[name] for name in names if name in os.environ}
+    return subprocess.run(
+        [sys.executable, "run_cycle.py", *map(str, arguments)], cwd=ROOT, capture_output=True, text=True,
+        encoding="utf-8", env=clean | {"PYTHONIOENCODING": "utf-8", "PYTHON_DOTENV_DISABLED": "1"} | environment,
+    )
+
+
+def test_the_command_needs_no_key_and_no_settings(tmp_path):
+    done = command("--replay", "fixtures/days/approved.json", "--state", tmp_path)
+    assert done.returncode == 0, done.stderr
+    assert "Decision: approved" in done.stdout and "take profit" in done.stdout
+
+
+@pytest.mark.parametrize("environment", [
+    {"ALPACA_API_BASE_URL": "https://api.alpaca.markets", "ALPACA_ACCOUNT_ID": "PA1"},
+    {"ALPACA_API_BASE_URL": "https://paper-api.alpaca.markets", "ALPACA_ACCOUNT_ID": "123456"},
+])
+def test_a_live_address_or_account_stops_the_command(environment):
+    keys = {"ALPACA_API_KEY": "k", "ALPACA_API_SECRET_KEY": "s"}
+    done = command("--broker", "paper", **keys, **environment)
+    assert done.returncode == 2 and "paper" in done.stderr
+
+
+def test_made_up_prices_never_reach_the_paper_account():
+    done = command("--broker", "paper", "--replay", "fixtures/days/approved.json", ALPACA_API_KEY="k",
+                   ALPACA_API_SECRET_KEY="s", ALPACA_ACCOUNT_ID="PA1",
+                   ALPACA_API_BASE_URL="https://paper-api.alpaca.markets")
+    assert done.returncode == 2 and "generated" in done.stderr
+
+
+def test_live_models_without_a_key_stop_with_a_clear_message():
+    done = command("--replay", "fixtures/days/approved.json", "--model", "live")
+    assert done.returncode == 2 and "ANTHROPIC_API_KEY" in done.stderr
+
+
+def test_over_the_clock_change_the_position_is_closed_on_the_right_day(tmp_path):
+    """Opened on Friday 30 October. New York changes its clock on Sunday. The options end on Monday."""
+    from tools.make_day import make_day
+
+    friday = datetime(2026, 10, 30, 14, 30, tzinfo=timezone.utc)
+    day = make_day("Over the clock change", start=friday, days_to_expiry=3, later=(
+        (datetime(2026, 10, 30, 19, 30, tzinfo=timezone.utc), 600.0, 0.23),  # Friday 15:30, summer time
+        (datetime(2026, 11, 2, 14, 15, tzinfo=timezone.utc), 599.0, 0.40),  # Monday 09:15, winter time: closed
+        (datetime(2026, 11, 2, 14, 45, tzinfo=timezone.utc), 599.0, 0.40),  # Monday 09:45: open
+    ))
+    path = tmp_path / "approved.json"
+    path.write_text(json.dumps(day), encoding="utf-8")
+    outcome = replay(path, tmp_path / "run")
+    _, orders, _ = reopen(tmp_path / "run")
+    assert outcome.cycle.risk_proposal.spread.dte == 3
+    assert orders[1].reason == "forced_close" and orders[1].status == "filled"
+    assert orders[1].created_at == datetime(2026, 11, 2, 14, 45, tzinfo=timezone.utc)
+
+
+def test_the_paper_account_figures_come_from_the_broker_and_the_saved_orders(tmp_path, monkeypatch):
+    from execution.broker import AccountSnapshot
+    from tests.test_monitor import NOW, Market
+
+    market = Market(tmp_path)
+    market.look(2.00, 0.90)  # stopped with a loss of 0.62 x 100 x 2 = $124
+    monkeypatch.setattr(market.broker, "get_account", lambda: AccountSnapshot(
+        buying_power=45_000, cash=0, portfolio_value=0, equity=50_000, last_equity=50_100,
+        alpaca_account_id="PA-SIM", timestamp=NOW))
+    figures = run_cycle.paper_account(market.broker, market.store, market.now)
+    assert figures == {
+        "buying_power": 45_000, "equity": 50_000, "current_exposure_pct": pytest.approx(0.1),
+        "daily_realized_pnl_pct": pytest.approx(-100 / 50_100), "week_realized_pnl_pct": pytest.approx(-124 / 50_000),
+        "open_positions": 0, "consecutive_rejections": 0,
+    }
+    later = run_cycle.paper_account(market.broker, market.store, market.now + timedelta(days=8))
+    assert later["week_realized_pnl_pct"] == later["daily_realized_pnl_pct"]

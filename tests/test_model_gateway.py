@@ -1,9 +1,11 @@
 """The gateway talks to official addresses only, and needs no key to import."""
 
 import subprocess
+from types import SimpleNamespace
 from pathlib import Path
 
 import pytest
+from pydantic import BaseModel
 
 import model_gateway
 from model_gateway import ModelGateway, check_base_url
@@ -69,3 +71,60 @@ def test_the_old_gateway_is_gone_from_code_and_settings():
 
 def test_importing_the_gateway_does_not_read_a_dotenv_file():
     assert not hasattr(model_gateway, "load_dotenv")
+
+
+class Answer(BaseModel):
+    text: str
+
+
+class PaidClient:
+    """Answers with a known number of tokens."""
+
+    def __init__(self, tokens_in, tokens_out):
+        self.calls, self.usage = 0, {"input_tokens": tokens_in, "output_tokens": tokens_out, "total_tokens": 0}
+
+    def with_structured_output(self, *_, **__):
+        return self
+
+    def invoke(self, *_, **__):
+        self.calls += 1
+        return {"parsed": Answer(text="ok"), "raw": SimpleNamespace(usage_metadata=self.usage)}
+
+
+def paid_gateway(max_usd, tokens_in=1_000, tokens_out=1_000):
+    gateway, client = ModelGateway(max_usd=max_usd), PaidClient(tokens_in, tokens_out)
+    gateway._chains = {"strong_reasoning": [("claude-sonnet-5-6", client)]}
+    return gateway, client
+
+
+def ask(gateway, text="hello"):
+    return gateway.generate(role="chief", policy="strong_reasoning", messages=[{"role": "user", "content": text}],
+                            response_model=Answer, correlation_id="c")
+
+
+def test_the_cost_is_counted_from_the_tokens_used(keys):
+    gateway, _ = paid_gateway(1.00)
+    ask(gateway)
+    assert gateway.spent_usd == pytest.approx(0.012)  # 1,000 x $2 + 1,000 x $10 for a million
+
+
+def test_a_call_that_could_pass_the_limit_is_not_made(keys):
+    # The longest answer alone can cost 8,000 x $10 for a million = $0.08.
+    gateway, client = paid_gateway(0.09)
+    ask(gateway)
+    with pytest.raises(RuntimeError, match="spending limit"):
+        ask(gateway)
+    assert client.calls == 1
+
+
+def test_a_long_question_counts_before_it_is_sent(keys):
+    gateway, client = paid_gateway(0.09)
+    with pytest.raises(RuntimeError, match="spending limit"):
+        ask(gateway, "x" * 40_000)
+    assert client.calls == 0
+
+
+def test_a_model_without_a_known_price_stops_with_an_error(keys, monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_FAST_MODEL", "claude-something-new")
+    with pytest.raises(ValueError, match="price"):
+        ModelGateway()

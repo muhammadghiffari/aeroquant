@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from typing import Literal, TypeVar
@@ -38,7 +39,14 @@ FALLBACK_MODEL = "Qwen/Qwen3-32B"
 
 # Thinking models can need tens of seconds. A clean refusal still comes back at once.
 _TIMEOUT_S = 60
-_MAX_OUTPUT_TOKENS = 4_000
+_MAX_OUTPUT_TOKENS = 8_000
+
+# US dollars for a million tokens, input and output, from Anthropic's price list on 2026-12-24.
+PRICES = {
+    FAST_MODEL: (0.10, 0.50),
+    REASONING_MODEL: (2.00, 10.00),
+    FALLBACK_MODEL: (0.0, 0.0),  # Featherless sells a monthly plan, not tokens
+}
 
 
 def check_base_url(url: str) -> str:
@@ -115,9 +123,35 @@ def _build_role_chains() -> dict[str, list[tuple[str, object]]]:
 class ModelGateway:
     """Structured answers from an ordered list of providers for each policy."""
 
-    def __init__(self) -> None:
+    def __init__(self, max_usd: float = 1.00) -> None:
         self._chains = _build_role_chains()
+        for chain in self._chains.values():
+            for name, _ in chain:
+                if name not in PRICES:
+                    raise ValueError(f"no price is known for {name}; add it to PRICES in model_gateway.py")
+        self.max_usd, self.spent_usd = max_usd, 0.0
+        self._lock = threading.Lock()  # two agents may ask at the same time
         self._breaker = CircuitBreaker()
+
+    def _reserve(self, name: str, messages: list) -> float:
+        """Set aside the most this call can cost, or refuse it. A failed call keeps its share."""
+        price_in, price_out = PRICES[name]
+        tokens_in = len(str(messages)) / 2 + 2_000  # more than real text needs, plus the schema
+        most = (tokens_in * price_in + _MAX_OUTPUT_TOKENS * price_out) / 1_000_000
+        with self._lock:
+            if self.spent_usd + most > self.max_usd:
+                raise RuntimeError(f"the spending limit of ${self.max_usd:.2f} would be passed")
+            self.spent_usd += most
+        return most
+
+    def _settle(self, name: str, reserved: float, usage: dict | None) -> None:
+        """Replace the reserved amount with the real cost."""
+        if usage is None:
+            return
+        price_in, price_out = PRICES[name]
+        cost = (usage["input_tokens"] * price_in + usage["output_tokens"] * price_out) / 1_000_000
+        with self._lock:
+            self.spent_usd += cost - reserved
 
     def generate(
         self,
@@ -133,11 +167,13 @@ class ModelGateway:
         for name, client in self._chains[policy]:
             if self._breaker.is_open(name):
                 continue
+            reserved = self._reserve(name, messages)
             try:
                 # JSON schema output: current Claude models refuse a forced tool call.
                 result = client.with_structured_output(
                     response_model, include_raw=True, method="json_schema"
                 ).invoke(messages, config={"run_name": role, "tags": [correlation_id, name]})
+                self._settle(name, reserved, result["raw"].usage_metadata)
                 if result["parsed"] is None:
                     raise ValueError(f"{name} returned an answer that does not fit the schema")
                 self._breaker.record_success(name)

@@ -468,3 +468,65 @@ def test_an_unknown_short_leg_that_ends_later_does_not_hold_back_a_long_one(mark
     market.look()
     market.look(at=DEADLINE - timedelta(hours=5))
     assert market.held == {later: -1}
+
+
+@pytest.mark.parametrize("stray", [False, True])
+@pytest.mark.parametrize("fault", ["closed", "no price"])
+def test_after_a_restart_the_alarm_is_shown_again_but_saved_once(market, monkeypatch, caplog, stray, fault):
+    market.look(0.90, 0.50)
+    if stray:
+        only(market, **{OTHER: (-1, (0.30, 0.32))})
+    if fault == "closed":
+        monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
+    else:
+        market.quotes = {}
+    for start in (0, 20):
+        market.monitor = PositionMonitor(market.broker, market.store, clock=lambda: market.now)
+        for minutes in (0, 6, 12):
+            market.look(at=DEADLINE - timedelta(hours=5) + timedelta(minutes=start + minutes))
+    (text,) = by_hand(market)
+    assert (OTHER if stray else SHORT) in text and (stray or LONG in text)
+    assert [r.levelname for r in caplog.records if r.getMessage() == f"error: {text}"] == ["ERROR"] * 2
+
+
+def last_hours(tmp_path, stray, kind):
+    """A position of which every closing order gets this answer."""
+    market = Market(tmp_path, [{"kind": "fill"}] * (1 + stray) + [{"kind": kind}] * 20)
+    if stray:
+        only(market, **{OTHER: (-1, (0.30, 0.32))})
+        market.look()
+    else:
+        market.look(0.90, 0.50)
+    return market
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_forced_close_that_is_not_filled_in_the_last_hour_asks_the_owner(tmp_path, caplog, stray):
+    market = last_hours(tmp_path, stray, "no_fill")
+    market.look(at=DEADLINE - timedelta(minutes=80))
+    market.look(at=DEADLINE - timedelta(minutes=70))
+    assert by_hand(market) == []
+    for minutes in (55, 54, 48, 42):  # at 54 the order of 55 is still working
+        assert market.look(at=DEADLINE - timedelta(minutes=minutes)) is True
+    (text,) = by_hand(market)
+    assert "not filled" in text and (OTHER if stray else SHORT) in text and "9 October" in text
+    assert [r.levelname for r in caplog.records if r.getMessage() == f"error: {text}"] == ["ERROR"]
+
+
+@pytest.mark.parametrize("stray", [False, True])
+def test_a_forced_close_that_is_filled_in_the_last_hour_raises_no_alarm(tmp_path, monkeypatch, stray):
+    market = last_hours(tmp_path, stray, "fill")
+    listed = market.broker.get_positions()
+    monkeypatch.setattr(market.broker, "get_positions", lambda: listed)  # the list is behind the orders
+    market.look(at=DEADLINE - timedelta(minutes=55))
+    market.look(at=DEADLINE - timedelta(minutes=54))
+    monkeypatch.undo()
+    assert market.look() is False and market.held == {} and by_hand(market) == []
+
+
+def test_a_position_closed_by_hand_in_the_last_hour_raises_no_alarm(tmp_path):
+    market = last_hours(tmp_path, False, "no_fill")
+    market.look(at=DEADLINE - timedelta(minutes=65))
+    market.broker._state["held"] = {}
+    market.look(at=DEADLINE - timedelta(minutes=55))
+    assert by_hand(market) == []

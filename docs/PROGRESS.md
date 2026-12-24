@@ -36,7 +36,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 
 ## The 11 small problems, fixed
 
-The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 526 passed.
+The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 535 passed.
 
 | # | Problem | Now | Test that proves it |
 |---|---|---|---|
@@ -55,7 +55,8 @@ The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 
 ## Known limits
 
 - Nothing was ever run against the real Alpaca service.
-- If Alpaca wrongly says that the market is closed, or gives no price, the forced close waits as long as that lasts. In trading hours the command then shows an error that asks the owner to close the position by hand, once for each trading day.
+- If Alpaca wrongly says that the market is closed, or gives no price, the forced close waits as long as that lasts. In trading hours the command then shows an error that asks the owner to close the position by hand, once for each trading day and again after a restart.
+- A forced close that is sent but not filled gives the same error in the last hour, from 15:00 to 16:00 in New York on the expiry day. If the market closes early that day, this error comes too late.
 - If orders are saved and Alpaca keeps giving an error other than refused keys, the program waits until somebody stops it.
 - The spending limit counts for each run. A run that is resumed starts at zero again.
 - If the program starts late and the broker drops a position within five minutes after that, the position is not reported.

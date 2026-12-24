@@ -12,7 +12,7 @@ README menyebut Amil, Radith dan Raka. Tanya masing-masing: apakah namanya boleh
 
 ## 2. Ganti kunci lama
 Anggap semua kunci yang pernah dipakai lewat gateway lama sudah diketahui orang lain.
-1. **Anthropic:** buka https://platform.claude.com/settings/keys, buat kunci baru, lalu hapus yang lama. Kunci baru hanya ditampilkan sekali, jadi langsung simpan di `.env`.
+1. **Anthropic:** buka https://platform.claude.com/keys/api-keys, buat kunci baru, lalu hapus yang lama. Kunci baru hanya ditampilkan sekali, jadi langsung simpan di `.env`.
 2. **Featherless**, hanya kalau pernah kamu pakai: masuk ke https://featherless.ai, cari bagian kunci API di pengaturan akunmu, lalu lakukan hal yang sama.
 
 ## 3. Sepakati alamat server dengan Radith
@@ -55,5 +55,5 @@ Ini belum pernah dijalankan, karena perlu kuncimu. Tidak ada uang asli yang dipa
 2. Salin `.env.example` menjadi `.env`, lalu isi kunci paper, nomor akun (dimulai dengan PA) dan kunci Anthropic.
 3. Buat berkas data pasar asli dengan bentuk seperti di `data_engine/recorded.py`, dengan `"generated": false`, dan umurnya kurang dari 5 menit. Program ini tidak punya perekam data. Bagian tersulit adalah volatilitas tersirat XSP selama satu tahun.
 4. Saat bursa buka, jalankan `python run_cycle.py --replay <berkasmu> --model live --broker paper --max-usd 1.00`, dan biarkan berjalan sampai berhenti sendiri.
-5. Kalau muncul baris `ERROR` dengan kata "Close the position by hand in Alpaca", program tidak bisa menutup posisi. Tutup posisi itu sendiri di dasbor Alpaca sebelum opsinya berakhir.
+5. Kalau muncul baris `ERROR` dengan kata "Close the position by hand in Alpaca", program tidak bisa menutup posisi, atau order penutupnya belum terisi. Baris itu menyebut kontraknya. Tutup posisi itu sendiri di dasbor Alpaca sebelum opsinya berakhir. Kalau masih ada order penutup yang berjalan untuk kontrak itu, batalkan dulu.
 6. Kalau program berhenti saat posisi masih terbuka, jalankan `python run_cycle.py --broker paper`. Perintah ini hanya mengawasi dan menutup.

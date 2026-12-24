@@ -91,6 +91,7 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - One proposal has one expiry. Legs that end on different days are refused with `DEFINED_RISK_SPREAD`, because the largest loss is worked out for one day; with two, it was too low by the width of a wing. The builder never makes such a trade.
 - A credit as large as the wing is wrong data (`INVALID_PRICE`), measured at the middle of the quotes, as in the builder.
 - When a forced close is due and cannot be sent, the command shows an error and asks the owner to close by hand. It does so in trading hours only: at night and at the weekend nobody can close anything, and every Monday expiry would raise a false alarm on Sunday. The text names the day, so an alarm on a holiday does not hide the one on the last day.
+- The same error appears when a forced close from an earlier pass is still not filled in the last hour of trading. The orders themselves do not change. An event is saved once, but each start of the program shows an error again.
 - An unknown long leg is sold while an unknown short leg is open, if the short one ends later.
 - Each news item is cut to 500 characters before it goes to the model. The saved cycle and the report keep the whole text.
 - Changed tests: `EXPIRED` in `tests/test_monitor.py` has the new wording, because a position closed by hand while the program was off looks the same. `test_an_order_without_a_saved_cycle_gets_no_report` now expects the events on the screen.

@@ -80,6 +80,16 @@ def test_text_from_outside_cannot_become_part_of_the_page(tmp_path):
     assert "<script" not in page and "&lt;script&gt;" in page
 
 
+def test_the_report_says_when_the_model_read_only_a_part_of_the_news(tmp_path):
+    day = json.loads((DAYS / "approved.json").read_text(encoding="utf-8"))
+    day["news"] = ["s" * 500, "l" * 501]
+    path = tmp_path / "day.json"
+    path.write_text(json.dumps(day), encoding="utf-8")
+    text = Text(report(tmp_path / "run", "approved", path)[0]).text
+    assert "l" * 501 + " (the model read only the first 500 characters)" in text
+    assert text.count("the model read only") == 1
+
+
 def test_two_runs_give_the_same_report(tmp_path):
     assert report(tmp_path / "one", "stop-loss")[0] == report(tmp_path / "two", "stop-loss")[0]
 

@@ -138,6 +138,21 @@ def test_fresh_quotes_do_not_hide_an_old_volatility(day, tmp_path):
         RecordedEvidenceGatherer(path).gather("XSP")
 
 
+@pytest.mark.parametrize(("rows", "expected"), [(252, "APPROVED"), (251, "NO_TRADE"), (31, "NO_TRADE")])
+def test_less_than_a_year_of_volatility_gives_no_trade(day, tmp_path, rows, expected):
+    day["iv_history"] = dict(list(day["iv_history"].items())[-rows:])
+    found, why = decide(write(tmp_path, day))
+    assert found == expected and (expected == "APPROVED" or f"{rows} days" in why), why
+
+
+def test_a_file_with_more_news_than_the_analyst_reads_is_refused(day, tmp_path):
+    day["news"] = [f"item {number}" for number in range(5)]
+    assert len(RecordedEvidenceGatherer(write(tmp_path, day)).gather("XSP")["news"]) == 5
+    day["news"].append("FOMC decision tomorrow")
+    with pytest.raises(ValueError, match="news"):
+        RecordedEvidenceGatherer(write(tmp_path, day))
+
+
 def test_only_strikes_close_to_the_price_give_no_trade(day, tmp_path):
     day["chain"]["quotes"] = [q for q in day["chain"]["quotes"] if 593 <= int(q["symbol"][-8:]) / 1000 <= 607]
     found, why = decide(write(tmp_path, day))

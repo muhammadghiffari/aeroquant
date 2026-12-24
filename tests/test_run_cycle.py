@@ -187,6 +187,25 @@ def test_the_paper_account_figures_come_from_the_broker_and_the_saved_orders(tmp
     assert later["week_realized_pnl_pct"] == later["daily_realized_pnl_pct"]
 
 
+def test_rejections_on_the_same_day_are_counted(tmp_path):
+    from tests.test_monitor import Market
+
+    market = Market(tmp_path, [{"kind": "refuse"}])
+    rejected = replay("loss-limit", tmp_path / "run").cycle
+
+    def count(after):
+        return run_cycle.paper_account(market.broker, market.store, rejected.completed_at + after)["consecutive_rejections"]
+
+    assert count(timedelta(hours=1)) == 0
+    market.store.save(rejected)
+    assert count(timedelta(hours=1)) == 1
+    proposal = rejected.risk_proposal.model_copy(update={"consecutive_rejections": 1})
+    market.store.save(rejected.model_copy(update={
+        "cycle_id": "second", "risk_proposal": proposal, "completed_at": rejected.completed_at + timedelta(hours=1)}))
+    assert count(timedelta(hours=2)) == 2
+    assert count(timedelta(days=1)) == 0  # a new day starts at zero
+
+
 def held_positions(market, trades=(), strays=None):
     """Condors of this program with these contract counts, all on one expiry, and positions of somebody else."""
     from evaluation.store import OrderRecord
@@ -268,6 +287,31 @@ def test_nothing_is_opened_while_the_market_is_closed(tmp_path, monkeypatch, ans
     run_cycle._open_position(cycle, broker, store, lambda: now[0])
     assert broker.get_positions() == [] and store.orders("PA-SIM") == []
     assert [event["text"] for event in store.events("PA-SIM", cycle.cycle_id)] == [text]
+
+
+@pytest.mark.parametrize(("seconds", "asked"), [
+    (59, 6),  # five answers in 295 seconds, so the chief is still asked
+    (60, 5),  # five answers in 300 seconds: the time is over
+    (160, 2),  # over after the first two agents
+])
+def test_the_debate_ends_after_five_minutes(tmp_path, seconds, asked):
+    from execution.sim_broker import SimBroker
+
+    gatherer = run_cycle.RecordedEvidenceGatherer(DAYS / "approved.json")
+    clock, roles = run_cycle.ReplayClock(gatherer.day.as_of), []
+
+    class Slow(ScriptedGateway):
+        def generate(self, **request):
+            roles.append(request["role"])
+            clock.now += timedelta(seconds=seconds)
+            return super().generate(**request)
+
+    store = SqliteCyclePersistence(tmp_path / "cycles.db")
+    broker = SimBroker([], quotes=dict, clock=clock)
+    cycle = run_cycle._decide(gatherer, Slow(MODELS / "approved.json"), broker, store, clock, tmp_path)
+    decision, reason = run_cycle.summarize(cycle)
+    assert len(roles) == asked and decision != "approved" and cycle.persisted
+    assert ("the debate took longer than 5 minutes" in reason) is (asked < 6)
 
 
 def test_the_news_analyst_can_stop_the_trade(tmp_path):

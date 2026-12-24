@@ -27,6 +27,9 @@ Fraction = Annotated[float, Field(ge=-1, le=1, allow_inf_nan=False)]
 CONTRACTS = 1
 WING_WIDTH = 5.0
 
+# The news analyst reads every item of a file, so a file may not hold more than this.
+MAX_NEWS_ITEMS = 5
+
 # A long weekend is 4 days; a history that ends earlier than this has a hole.
 MAX_HISTORY_GAP = timedelta(days=5)
 
@@ -84,7 +87,7 @@ class DayFile(_Strict):
     iv_history: dict[date, Positive]
     chain: Chain
     account: Account
-    news: list[str]
+    news: list[str] = Field(max_length=MAX_NEWS_ITEMS)
     broker: list[dict] = Field(default_factory=list, description="Script for the simulated broker")
     later: list[LaterQuotes] = Field(default_factory=list)
 

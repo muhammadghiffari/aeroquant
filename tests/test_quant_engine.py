@@ -308,7 +308,7 @@ class TestMomentumZScore:
         closes = pd.Series(prices, index=dates)
         bundle = make_complete_bundle(closes, iv_series_flat[:60], iv_atm=0.20, dte=3)
         metrics = engine.compute(bundle)
-        assert -12.0 <= metrics.momentum_zscore_20d <= 12.0  # z-score is clipped to ±10 in compute()
+        assert abs(metrics.momentum_zscore_20d) < 3  # the same trend as before is not unusual
 
     def test_momentum_zscore_downtrend(self, engine, iv_series_flat):
         """Downtrend → z-score is meaningful."""
@@ -320,7 +320,20 @@ class TestMomentumZScore:
         closes = pd.Series(prices, index=dates)
         bundle = make_complete_bundle(closes, iv_series_flat[:60], iv_atm=0.20, dte=3)
         metrics = engine.compute(bundle)
-        assert -12.0 <= metrics.momentum_zscore_20d <= 12.0  # z-score is clipped to ±10 in compute()
+        assert abs(metrics.momentum_zscore_20d) < 3  # the same trend as before is not unusual
+
+    @pytest.mark.parametrize("sign", [1, -1])
+    def test_momentum_zscore_worked_out_by_hand(self, engine, iv_series_flat, sign):
+        """
+        First 20 daily (log) returns of 0% and 2% in turn: mean 0.01, spread 0.01 x sqrt(20/19).
+        Then 20 days of 1.5%: a move of 0.30, where 20 x 0.01 = 0.20 is normal.
+        (0.30 - 0.20) / (0.01 x sqrt(20/19) x sqrt(20)) = 0.5 x sqrt(19) = 2.179
+        """
+        returns = sign * np.array([0.0, 0.0, 0.02] + [0.0, 0.02] * 9 + [0.015] * 20)
+        dates = pd.date_range("2024-01-01", periods=41, freq="D", tz=timezone.utc)
+        closes = pd.Series(100.0 * np.exp(np.cumsum(returns)), index=dates)
+        metrics = engine.compute(make_complete_bundle(closes, iv_series_flat[:41], iv_atm=0.20, dte=3))
+        assert metrics.momentum_zscore_20d == pytest.approx(sign * 2.179, abs=0.001)
 
     def test_momentum_zscore_flat(self, engine, iv_series_flat):
         """Flat prices → Z-score ≈ 0."""

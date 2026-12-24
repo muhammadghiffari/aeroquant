@@ -2,6 +2,8 @@
 
 import json
 import logging
+import subprocess
+import sys
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -94,6 +96,7 @@ def start(tmp_path, monkeypatch):
     for name, value in {"API_KEY": "k", "API_SECRET_KEY": "s", "ACCOUNT_ID": "PA1",
                         "API_BASE_URL": "https://paper-api.alpaca.markets"}.items():
         monkeypatch.setenv(f"ALPACA_{name}", value)
+    monkeypatch.setattr(run_cycle, "ROOT", tmp_path / "repo")  # the lock of the account goes there
 
     def run(replay=True, alpaca=None, command=(), **options):
         """`command` are the words after run_cycle.py; without them `paper` is called directly."""
@@ -141,6 +144,40 @@ def test_one_order_opens_and_one_order_closes_before_expiry(start, late):
 def test_keys_of_another_account_stop_the_watch_before_anything_is_sent(start, account):
     with pytest.raises(ValueError, match="paper account"):
         start(replay=False, account=account)
+
+
+def test_a_second_run_on_the_same_account_stops_also_with_another_folder(start, left_open, tmp_path, monkeypatch):
+    refused, real = [], left_open.answer
+
+    def answer(method, path, params, body):
+        if path == "/positions" and not refused:  # the first run is at work
+            refused.append(None)
+            try:
+                run_cycle.paper(None, None, tmp_path / "other")
+            except RuntimeError as exc:
+                refused[0] = str(exc)
+        return real(method, path, params, body)
+    monkeypatch.setattr(left_open, "answer", answer)
+    _, code, orders = start(alpaca=left_open, command=WATCH)
+    assert refused[0] and "already running" in refused[0] and "PA1" not in refused[0]
+    assert code == 0 and [len(o.legs) for o in orders] == [4, 4] and not any(left_open.held.values())
+    assert run_cycle.paper(None, None, tmp_path / "other") is None  # the lock ended with the first run
+    locks = [path.relative_to(tmp_path / "repo") for path in (tmp_path / "repo").rglob("*") if path.is_file()]
+    assert len(locks) == 1 and locks[0].parts[0] == "state" and "PA1" not in str(locks[0])
+
+
+def test_two_accounts_can_run_at_the_same_time(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_cycle, "ROOT", tmp_path)
+    with run_cycle.only_one_run(run_cycle.account_folder("PA1")), run_cycle.only_one_run(run_cycle.account_folder("PA2")):
+        pass
+
+
+def test_a_lock_ends_with_a_process_that_is_killed(tmp_path):
+    code = ("import os, sys, pathlib, run_cycle\n"
+            "with run_cycle.only_one_run(pathlib.Path(sys.argv[1])): os._exit(9)")
+    assert subprocess.run([sys.executable, "-c", code, str(tmp_path)], cwd=ROOT).returncode == 9
+    with run_cycle.only_one_run(tmp_path):
+        pass
 
 
 WATCH = ("--broker", "paper")

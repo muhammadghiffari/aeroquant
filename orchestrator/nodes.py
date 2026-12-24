@@ -14,7 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import math
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING
 
 
@@ -151,6 +151,7 @@ def node_precheck(
 
 _MAX_EVIDENCE_AGE_SECONDS = 5 * 60
 MAX_NEWS_CHARS = 500  # of each news item
+DEBATE_TIME_LIMIT = timedelta(minutes=5)  # the quotes are too old after that anyway
 
 
 def _utc_now() -> datetime:
@@ -337,7 +338,7 @@ def node_quant(
         return state
 
     try:
-        from data_engine.quant_engine import EvidenceEnvelope
+        from data_engine.quant_engine import DataQuality, EvidenceEnvelope
 
         ev = state.evidence if evidence is None else evidence
         if not isinstance(ev, dict) or not ev:
@@ -347,6 +348,11 @@ def node_quant(
         _assert_finite_bundle(bundle)
         metrics = engine.compute(bundle).model_copy(update={"computed_at": clock()})
         _assert_finite_metrics(metrics)
+        if metrics.iv_rank_quality != DataQuality.PRIMARY:
+            raise ValueError(
+                f"the volatility history has only {len(bundle.historical_iv)} days; the rank needs a full year of "
+                f"{metrics.iv_rank_lookback_days}"
+            )
         tier = _fallback_tier(bundle)
         quality_flags = [f"data_quality:{tier}"] if tier != "primary" else []
         data_tier = ev.get("options_data_tier")
@@ -575,7 +581,7 @@ def node_macro(state: CycleState) -> CycleState:
     try:
         evidence = state.evidence or {}
         # Cut, so that a huge file cannot cost more than the spending limit reckons with.
-        news = [str(item)[:MAX_NEWS_CHARS] for item in evidence.get("news", [])[:5]]
+        news = [str(item)[:MAX_NEWS_CHARS] for item in evidence.get("news", [])]
         news = json.dumps(news, ensure_ascii=False).replace("<", "(").replace(">", ")")
 
         messages = [

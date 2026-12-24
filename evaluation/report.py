@@ -7,6 +7,7 @@ from html import escape
 from agents.risk_manager import RiskStatus
 from data_engine.options_pricing import parse_occ_symbol
 from evaluation.store import OrderRecord, SqliteCyclePersistence
+from orchestrator.nodes import MAX_NEWS_CHARS
 from orchestrator.state import CycleState
 
 STYLE = """
@@ -114,7 +115,10 @@ def _data(cycle: CycleState) -> str:
     if cycle.evidence_envelope:
         rows.append(("Time of the option prices", f"{cycle.evidence_envelope.snapshot_timestamp:%d %B %Y, %H:%M} UTC"))
     rows.append(("Source of the option prices", cycle.evidence.get("options_data_tier", "unknown")))
-    news = cycle.evidence.get("news", [])
+    news = [
+        item if len(item) <= MAX_NEWS_CHARS else f"{item} (the model read only the first {MAX_NEWS_CHARS} characters)"
+        for item in map(str, cycle.evidence.get("news", []))
+    ]
     return _table(rows) + ("<h3>News</h3>" + _list(news) if news else "")
 
 

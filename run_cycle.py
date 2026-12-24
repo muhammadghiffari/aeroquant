@@ -9,6 +9,7 @@ That needs no key, no account and no network. See README.md for the other option
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import logging
 import os
@@ -65,6 +66,12 @@ def only_one_run(folder: Path) -> Iterator[None]:
         except sqlite3.OperationalError as exc:
             raise RuntimeError(f"a cycle is already running in {folder}") from exc
         yield
+
+
+def account_folder(account_id: str) -> Path:
+    """Where the lock of a paper account is, whatever --state says. The name does not show the number."""
+    # shortcut: this holds for one copy of the repo, use a folder of the user if there will be more copies
+    return ROOT / "state" / f"account-{hashlib.sha256(account_id.encode()).hexdigest()[:12]}"
 
 
 def _decide(
@@ -200,7 +207,7 @@ def paper(path: Path | None, gateway, folder: Path) -> Outcome | None:
     def clock() -> datetime:
         return datetime.now(timezone.utc)
 
-    with only_one_run(folder):
+    with only_one_run(folder), only_one_run(account_folder(broker.account_id)):
         store = SqliteCyclePersistence(folder / "cycles.db")
         gatherer = None
         if path:

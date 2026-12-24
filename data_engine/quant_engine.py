@@ -20,7 +20,8 @@ FORMULA ASSUMPTIONS (documented per CLAUDE.md "do not invent"):
      (standard practitioner approximation; exact straddle-cost needs chain data)
   3. 25-delta skew: skew = IV(25Δ_put) / IV(ATM_put) - 1
      (positive = OTM puts more expensive than ATM = typical equity skew)
-  4. Momentum Z-Score: 20-day simple returns, z-scored against 20-day rolling μ/σ.
+  4. Momentum Z-Score: the log return of the last 20 days, compared with the daily log returns
+     of up to 252 days before them: (ret_20d - 20 × μ_1d) / (σ_1d × √20).
 
 All assumptions are explicit and testable; change the constants in QuantEngine.__init__
 if the team decides to revise them.
@@ -168,7 +169,7 @@ class QuantMetrics(BaseModel):
 
     # --- Momentum Z-Score ---
     momentum_zscore_20d: float = Field(
-        description="20-day momentum Z-score: (ret_20d - μ_20d) / σ_20d"
+        description="20-day momentum Z-score: (ret_20d - 20 × μ_1d) / (σ_1d × √20)"
     )
     momentum_quality: DataQuality
 
@@ -483,10 +484,11 @@ class QuantEngine:
     ) -> tuple[float, DataQuality]:
         """
         20-day momentum Z-Score:
-          ret_20d = (P_t / P_{t-20}) - 1
-          z = (ret_20d - rolling_mean_20d) / rolling_std_20d
+          ret_20d = ln(P_t / P_{t-20})
+          z = (ret_20d - 20 × mean_1d) / (std_1d × √20)
 
-        Requires at least 40 closes for the rolling window.
+        Mean and spread of one day come from up to 252 days before the move, so that the move
+        is not compared with itself. Requires at least 40 closes.
         """
         n = len(closes)
         required = self.momentum_lookback * 2  # need lookback window + 20d return period
@@ -494,26 +496,20 @@ class QuantEngine:
         if n < required:
             raise ValueError(
                 f"Momentum Z-Score needs at least {required} closes; got {n}. "
-                f"Need {self.momentum_lookback} for the rolling window "
-                f"and {self.momentum_lookback} for the return calculation."
+                f"Need {self.momentum_lookback} for the move "
+                f"and {self.momentum_lookback} before it to compare with."
             )
 
-        ret_20d = closes.pct_change(self.momentum_lookback)
+        days = self.momentum_lookback
+        returns = np.log(closes / closes.shift(1)).iloc[1:]
+        move, before = returns.iloc[-days:].sum(), returns.iloc[-days - 252:-days]
+        spread = before.std(ddof=1)
 
-        # Rolling 20-day mean and std of returns
-        rolling_mean = closes.pct_change().rolling(self.momentum_lookback).mean()
-        rolling_std = closes.pct_change().rolling(self.momentum_lookback).std(ddof=1)
-
-        # Current 20d return
-        current_ret = ret_20d.iloc[-1]
-        current_mean = rolling_mean.iloc[-1]
-        current_std = rolling_std.iloc[-1]
-
-        if current_std == 0 or np.isnan(current_std) or np.isnan(current_mean):
+        if np.isnan(spread) or spread < 1e-12:  # the same step every day, apart from rounding
             # Flat period — no momentum signal
             zscore = 0.0
         else:
-            zscore = (current_ret - current_mean) / current_std
+            zscore = (move - days * before.mean()) / (spread * np.sqrt(days))
 
         zscore = float(np.clip(zscore, -10.0, 10.0))  # clip extreme values
 

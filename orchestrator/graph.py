@@ -209,13 +209,23 @@ def build_graph(
         _node_update(lambda state: n.node_candidates(state, builder=builder, mandate=mandate, clock=clock)),
     )
 
-    # LLM nodes
-    builder_graph.add_node("volatility", _node_update(n.node_volatility))
-    builder_graph.add_node("macro", _node_update(n.node_macro))
-    builder_graph.add_node("technical", _node_update(n.node_technical))
-    builder_graph.add_node("bull", _node_update(n.node_bull))
-    builder_graph.add_node("bear", _node_update(n.node_bear))
-    builder_graph.add_node("chief", _node_update(n.node_chief))
+    # LLM nodes. While they talk, nobody watches the open positions, so the debate has a time limit.
+    # shortcut: a call that has started may still take its own time limit, once more with the fallback
+    # model; give the gateway the deadline if two minutes more is too long.
+    def in_time(name, node):
+        def checked(state: CycleState) -> CycleState:
+            if not state.is_failure() and clock() - state.started_at >= n.DEBATE_TIME_LIMIT:
+                return n._fail_state(
+                    state, name, f"the debate took longer than {n.DEBATE_TIME_LIMIT.seconds // 60} minutes")
+            return node(state)
+
+        return _node_update(checked)
+
+    for name, node in (
+        ("volatility", n.node_volatility), ("macro", n.node_macro), ("technical", n.node_technical),
+        ("bull", n.node_bull), ("bear", n.node_bear), ("chief", n.node_chief),
+    ):
+        builder_graph.add_node(name, in_time(name, node))
 
     # Validator + RiskGate
     builder_graph.add_node("validator", _node_update(n.node_validator))

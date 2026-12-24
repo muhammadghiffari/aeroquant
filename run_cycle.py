@@ -9,6 +9,7 @@ That needs no key, no account and no network. See README.md for the other option
 from __future__ import annotations
 
 import argparse
+import itertools
 import logging
 import os
 import sqlite3
@@ -219,6 +220,18 @@ def _gateway(kind: str, day: Path, max_usd: float):
     return ScriptedGateway(ROOT / "fixtures" / "models" / f"{day.stem}.json")
 
 
+def new_folder(parent: Path, now: datetime) -> Path:
+    """A folder of its own for each run, also for runs that start in the same second."""
+    parent.mkdir(parents=True, exist_ok=True)
+    for number in itertools.count(1):
+        folder = parent / (f"{now:%Y%m%d-%H%M%S}" + (f"-{number}" if number > 1 else ""))
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="Run one full trading cycle on files or on a paper account.")
     parser.add_argument("--replay", type=Path, metavar="FILE", help="market day, for example fixtures/days/approved.json")
@@ -236,9 +249,13 @@ def main() -> int:
             from dotenv import load_dotenv
 
             load_dotenv(ROOT / ".env")
-        run = "paper" if options.broker == "paper" else f"{datetime.now():%Y%m%d-%H%M%S}"
-        folder = options.state or ROOT / "state" / run
         gateway = _gateway(options.model, options.replay, options.max_usd) if options.replay else None
+        if options.state:
+            folder = options.state
+        elif options.broker == "paper":
+            folder = ROOT / "state" / "paper"
+        else:
+            folder = new_folder(ROOT / "state", datetime.now())
         outcome = (paper if options.broker == "paper" else replay)(options.replay, gateway, folder)
     except (ValueError, RuntimeError, OSError) as exc:
         print(f"Stopped: {exc}", file=sys.stderr)

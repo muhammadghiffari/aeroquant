@@ -12,4 +12,4 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | 6 Attacks | done | `python -m pytest -q tests/test_attacks.py` → 10 passed; 6 attacks, no order reached the broker |
 | 7 Report | done | `python -m pytest -q tests/test_report.py` → 9 passed; `docs/sample-report.html` looked at in Edge at 390 px (light) and 1440 px (dark), no sideways scrolling |
 | 8 Validator | done, but never run on real prices | `python -m pytest -q tests/test_validator.py` → 11 passed, on small series with a known answer. The CSV with real closes and VIX has to come from the owner |
-| 9 Release | not started | |
+| 9 Release | done, except the optional paper run (no keys) | README without placeholders; old documents in `docs/history/` |

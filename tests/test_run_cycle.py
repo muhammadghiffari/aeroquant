@@ -185,3 +185,9 @@ def test_the_paper_account_figures_come_from_the_broker_and_the_saved_orders(tmp
     }
     later = run_cycle.paper_account(market.broker, market.store, market.now + timedelta(days=8))
     assert later["week_realized_pnl_pct"] == later["daily_realized_pnl_pct"]
+
+
+def test_two_runs_in_the_same_second_get_their_own_folder(tmp_path):
+    moment = datetime(2026, 10, 6, 14, 30, tzinfo=timezone.utc)
+    first, second = run_cycle.new_folder(tmp_path, moment), run_cycle.new_folder(tmp_path, moment)
+    assert first != second and first.is_dir() and second.is_dir()

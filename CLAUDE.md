@@ -2,7 +2,7 @@
 
 AeroQuant is an options trading agent for **paper trading only**. Language models may propose a trade. Plain Python code decides whether it may go out. It started as a team hackathon project (August to September 2026) and is now being finished as a safety project, not as a way to make money.
 
-Read `docs/PRD-final.md`, then `docs/PLAN.md`. The old `AeroQuant-VRP-Harvester-PRD-2_6.md` and `RUNBOOK-2_6.md` stay as history. Where they differ, `docs/PRD-final.md` wins.
+Read `docs/PRD-final.md`, then `docs/PLAN.md`. The old `AeroQuant-VRP-Harvester-PRD-2_6.md` and `RUNBOOK-2_6.md` are in `docs/history/`. Where they differ, `docs/PRD-final.md` wins.
 
 ## Rules that must hold
 1. No agent node ever gets a trading tool. Only `execution/` talks to the broker, and only with an approved `OrderIntent`.

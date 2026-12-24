@@ -68,7 +68,7 @@ def _xsp_symbol(expiration: datetime, strike: float, option_type: str) -> str:
     Format: XSP{date}{type}{strike:08d}
     Where date is YYMMDD, type is P/C, and strike is OCC thousandths (8 digits).
 
-    Example: XSP260904P00565000 = XSP Sep 4 2026 $566.00 put
+    Example: XSP260904P00565000 = XSP Sep 4 2026 $565.00 put
     """
     date_str = expiration.strftime("%y%m%d")
     if option_type not in {"put", "call"}:

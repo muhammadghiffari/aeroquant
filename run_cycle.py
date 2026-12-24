@@ -102,8 +102,10 @@ def _open_position(
     def note(text: str) -> None:
         store.add_event(cycle.alpaca_account_id, cycle.cycle_id, clock(), "error", text)
 
-    if not broker.is_market_open():
-        note("The market is closed: the order was not sent")
+    market_open = broker.is_market_open()
+    if not market_open:
+        why = "The broker did not answer about the market" if market_open is None else "The market is closed"
+        note(f"{why}: the order was not sent")
         return
     # Two spreads with a common contract cancel each other out at the broker, and then neither closes as one order.
     if not any(order.cycle_id == cycle.cycle_id for order in store.orders(broker.account_id)):
@@ -213,7 +215,8 @@ def paper(path: Path | None, gateway, folder: Path) -> Outcome | None:
                 if not store.orders(broker.account_id):
                     raise
                 if not waiting:
-                    print(f"Waiting: {exc}. A position may be open, so Alpaca is asked again every "
+                    why = str(exc).removesuffix("; try again later")
+                    print(f"Waiting: {why}. A position may be open, so Alpaca is asked again every "
                           f"{WATCH_EVERY_SECONDS} seconds.", file=sys.stderr)
                 waiting = True
                 time.sleep(WATCH_EVERY_SECONDS)

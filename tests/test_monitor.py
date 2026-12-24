@@ -317,6 +317,12 @@ def test_a_forced_close_does_not_need_the_calendar_of_the_broker(market, monkeyp
     assert market.held == {}
 
 
+def test_without_an_answer_a_forced_close_still_waits_for_trading_hours(market, monkeypatch):
+    monkeypatch.setattr(market.broker, "is_market_open", lambda: None)
+    market.look(0.90, 0.50, at=DEADLINE - timedelta(hours=8))  # 08:00 in New York
+    assert market.closes == [] and market.broker._state["sent"] == 1
+
+
 def test_on_a_holiday_nothing_is_sent_and_the_next_day_starts_at_the_first_price(market, monkeypatch):
     monkeypatch.setattr(market.broker, "is_market_open", lambda: False)
     for minutes in (0, 6, 12):  # Thursday from 15:30 in New York
@@ -384,25 +390,35 @@ def test_a_lost_close_is_kept_while_the_broker_does_not_say_if_it_arrived(tmp_pa
 MONDAY = datetime(2026, 10, 12, 15, tzinfo=timezone.utc)  # the market is open again
 
 
-def test_after_expiry_the_event_names_the_expiry(market):
+EXPIRED = "The options expired on 9 October 2026 before this program closed them; the broker has the result"
+
+
+def alarms(caplog):
+    return [record.getMessage() for record in caplog.records if record.levelname == "CRITICAL"]
+
+
+def test_after_expiry_the_event_names_the_expiry(market, caplog):
     market.look()
     assert market.look(at=MONDAY) is True
     assert market.look() is False
-    assert ("The options expired on 9 October 2026 before this program closed them; the broker has the result"
-            in market.texts)
+    assert EXPIRED in market.texts and alarms(caplog) == [f"position: {EXPIRED}"]
     assert "outside this program" not in market.texts and market.broker._state["sent"] == 1
 
 
-def test_no_order_is_sent_for_an_expired_option_that_the_broker_still_lists(market, monkeypatch):
+def test_no_order_is_sent_for_an_expired_option_that_the_broker_still_lists(market, monkeypatch, caplog):
     market.look()
     listed = market.broker.get_positions()
     monkeypatch.setattr(market.broker, "get_positions", lambda: listed)
     for minutes in (0, 6, 12):
         assert market.look(at=MONDAY + timedelta(minutes=minutes)) is True
     assert market.closes == [] and market.broker._state["sent"] == 1
+    assert market.texts.count(EXPIRED) == 1 and alarms(caplog) == [f"position: {EXPIRED}"]
+    monkeypatch.undo()  # now the broker takes it off its list
+    assert market.look() is True and market.look() is False
+    assert market.texts.count(EXPIRED) == 1 and "outside this program" not in market.texts
 
 
-def test_an_expired_leg_of_somebody_else_does_not_hold_up_the_others(market, monkeypatch):
+def test_an_expired_leg_of_somebody_else_does_not_hold_up_the_others(market, monkeypatch, caplog):
     later = "XSP261013C00615000"
     only(market, **{OTHER: (-1, (0.30, 0.32)), later: (1, (0.30, 0.32))})
     real, listed = market.broker.get_positions, [p for p in market.broker.get_positions() if p.symbol == OTHER]
@@ -410,3 +426,5 @@ def test_an_expired_leg_of_somebody_else_does_not_hold_up_the_others(market, mon
     market.look(at=MONDAY + timedelta(hours=4))  # 15:00 in New York, 25 hours before the later one ends
     assert market.look() is True
     assert [o.parent for o in market.closes[1:]] == [f"stray-{later}"]
+    text = f"The option {OTHER} expired before it was closed; the broker has the result"
+    assert market.look() is True and market.texts.count(text) == 1 and alarms(caplog) == [f"position: {text}"]

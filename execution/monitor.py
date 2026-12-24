@@ -173,11 +173,17 @@ class PositionMonitor:
             if order.status == "saved" and not self._never_arrived(order):
                 return
         self._store.save_order(opened.model_copy(update={"status": "closed_elsewhere"}))
-        expiry, text = _deadline(opened), "The position was changed outside this program"
-        if self._clock() >= expiry:
-            text = (f"The options expired on {expiry.day} {expiry:%B %Y} before this program closed them; "
-                    "the broker has the result")
-        self._event(opened.cycle_id, "position", text)
+        if not self._expired(opened):
+            self._event(opened.cycle_id, "position", "The position was changed outside this program")
+
+    def _expired(self, opened: OrderRecord) -> bool:
+        """No position may reach expiry. If one does, somebody has to know."""
+        expiry = _deadline(opened)
+        if self._clock() < expiry:
+            return False
+        self._event(opened.cycle_id, "position", f"The options expired on {expiry.day} {expiry:%B %Y} before this "
+                    "program closed them; the broker has the result", logging.CRITICAL)
+        return True
 
     def _never_arrived(self, order: OrderRecord) -> bool:
         """Give up a closing order that is not needed any more, unless the broker knows it after all."""
@@ -190,15 +196,15 @@ class PositionMonitor:
     def _close_spread(
         self, opened: OrderRecord, quantity: int, closes: list[OrderRecord], positions: dict[str, BrokerPosition]
     ) -> None:
-        now, deadline = self._clock(), _deadline(opened)
-        if now >= deadline:
-            return  # nobody can trade an expired option; the broker takes it off its list
+        now = self._clock()
+        if self._expired(opened):
+            return
         marks = {symbol: positions[symbol].mark_price if symbol in positions else None for symbol, _, _ in opened.legs}
         for symbol, mark in marks.items():
             if mark is None or not math.isfinite(mark):
                 self._event(opened.cycle_id, "error", f"No price for {symbol}: nothing is sent, trying again")
                 return
-        forced = now >= deadline - FORCE_CLOSE_BEFORE
+        forced = now >= _deadline(opened) - FORCE_CLOSE_BEFORE
         if forced:
             reason = "forced_close"
         elif opened.filled_price is None:
@@ -239,15 +245,20 @@ class PositionMonitor:
     def _close_strays(self, positions: dict[str, BrokerPosition]) -> None:
         orders, now = self._orders(), self._clock()
         moving = {leg[0] for order in orders if order.status not in FINISHED | {"saved"} for leg in order.legs}
-        # Read again: the spreads above may just have been closed. An expired option cannot be traded any more.
-        positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type and now < p.expiration}
+        # Read again: the spreads above may just have been closed.
+        positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
         expected, strays, short_left = self._expected(), [], False
         for symbol, position in positions.items():
             extra = position.quantity - expected.get(symbol, 0)
-            short_left = short_left or extra < 0
+            expired = now >= position.expiration
+            short_left = short_left or (extra < 0 and not expired)
             if not extra:
                 self._mismatch_since.pop(("leg", symbol), None)
             elif symbol not in moving and self._lasts(("leg", symbol), extra):
+                if expired:
+                    self._event(self._last_cycle(), "position", f"The option {symbol} expired before it was closed; "
+                                "the broker has the result", logging.CRITICAL)
+                    continue
                 strays.append(ShortLegPosition(
                     leg_id=symbol, symbol=symbol, position_type=position.position_type, strike=position.strike,
                     expiration=position.expiration, quantity=extra, mark_price=position.mark_price,
@@ -304,10 +315,10 @@ class PositionMonitor:
         orders = self._orders()
         return orders[-1].cycle_id if orders else "none"
 
-    def _event(self, cycle_id: str, kind: str, text: str) -> None:
+    def _event(self, cycle_id: str, kind: str, text: str, level: int = logging.INFO) -> None:
         if kind != "order" and any(e["text"] == text for e in self._store.events(self._broker.account_id, cycle_id)):
             return  # said already; a fault that lasts must not fill the list
-        logger.info("%s: %s", kind, text)
+        logger.log(level, "%s: %s", kind, text)
         self._store.add_event(self._broker.account_id, cycle_id, self._clock(), kind, text)
 
 

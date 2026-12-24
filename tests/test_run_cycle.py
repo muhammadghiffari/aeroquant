@@ -221,12 +221,16 @@ def test_a_cycle_that_was_not_saved_is_not_sent(tmp_path):
     assert broker.get_positions() == [] and store.orders("PA-SIM") == []
 
 
-@pytest.mark.parametrize("answer", [False, None])  # None: the broker did not say
-def test_nothing_is_opened_while_the_market_is_closed(tmp_path, monkeypatch, answer):
+@pytest.mark.parametrize(("answer", "text"), [
+    (False, "The market is closed: the order was not sent"),
+    (None, "The broker did not answer about the market: the order was not sent"),
+])
+def test_nothing_is_opened_while_the_market_is_closed(tmp_path, monkeypatch, answer, text):
     cycle, broker, store, now = approved_cycle(tmp_path)
     monkeypatch.setattr(broker, "is_market_open", lambda: answer)
     run_cycle._open_position(cycle, broker, store, lambda: now[0])
     assert broker.get_positions() == [] and store.orders("PA-SIM") == []
+    assert [event["text"] for event in store.events("PA-SIM", cycle.cycle_id)] == [text]
 
 
 def test_the_news_analyst_can_stop_the_trade(tmp_path):

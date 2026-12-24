@@ -224,15 +224,21 @@ def test_a_lost_connection_at_the_start_gives_one_short_line(start, monkeypatch,
     assert code == 2 and capsys.readouterr().err == f"Stopped: {OFFLINE}\n"
 
 
-def test_with_a_saved_order_a_fault_at_the_start_does_not_end_the_watch(start, left_open, monkeypatch, capsys):
-    asked = faults_at_start(monkeypatch, left_open, requests.ConnectionError("long"), 500, requests.ReadTimeout("long"))
+@pytest.mark.parametrize(("first", "second", "text"), [
+    (requests.ConnectionError("long"), 500, OFFLINE),
+    (500, requests.ConnectionError("long"), "Alpaca answered with error 500"),
+])
+def test_with_a_saved_order_a_fault_at_the_start_does_not_end_the_watch(
+    start, left_open, monkeypatch, capsys, first, second, text
+):
+    asked = faults_at_start(monkeypatch, left_open, first, second, requests.ReadTimeout("long"))
     begin = left_open.now
     _, code, orders = start(alpaca=left_open, command=WATCH)
     assert code == 0 and not any(left_open.held.values()) and orders[-1].reason == "forced_close"
     assert asked[:4] == [("GET", "/account")] * 4 and asked[4][1] != "/account"  # nothing else before the check
     assert left_open.now - begin >= timedelta(seconds=3 * run_cycle.WATCH_EVERY_SECONDS)
     assert capsys.readouterr().err == (
-        f"Waiting: {OFFLINE}. A position may be open, so Alpaca is asked again every 30 seconds.\n")
+        f"Waiting: {text}. A position may be open, so Alpaca is asked again every 30 seconds.\n")
 
 
 def test_with_a_saved_order_refused_keys_and_a_wrong_account_still_stop(start, left_open, monkeypatch, capsys):

@@ -15,6 +15,7 @@ ANTHROPIC_FAST_MODEL and ANTHROPIC_REASONING_MODEL (optional).
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
 import time
@@ -124,6 +125,8 @@ class ModelGateway:
     """Structured answers from an ordered list of providers for each policy."""
 
     def __init__(self, max_usd: float = 1.00) -> None:
+        if not (math.isfinite(max_usd) and max_usd >= 0):  # nan would pass every comparison with the cost
+            raise ValueError(f"the spending limit must be an amount of 0 or more, not {max_usd}")
         self._chains = _build_role_chains()
         for chain in self._chains.values():
             for name, _ in chain:

@@ -253,6 +253,8 @@ def main() -> int:
     options = parser.parse_args()
     if options.broker == "sim" and not options.replay:
         parser.error("--replay FILE is needed with the simulated broker")
+    if options.broker == "paper" and options.replay and options.model == "scripted":
+        parser.error("written answers never trade on the paper account: add --model live")
     logging.basicConfig(level=logging.ERROR, format="%(levelname)s %(name)s: %(message)s")
 
     try:
@@ -272,20 +274,26 @@ def main() -> int:
         print(f"Stopped: {exc}", file=sys.stderr)
         return 2
 
+    store = SqliteCyclePersistence(folder / "cycles.db")
+    account = os.environ["ALPACA_ACCOUNT_ID"] if options.broker == "paper" else SIM_ACCOUNT
+    reports = [outcome.cycle.cycle_id] if outcome else []
     if outcome is None:
         print("Nothing is open any more.")
-        return 0
-    store = SqliteCyclePersistence(folder / "cycles.db")
-    print(f"Decision: {outcome.decision}\nReason: {outcome.reason}")
-    for event in store.events(outcome.cycle.alpaca_account_id, outcome.cycle.cycle_id):
-        print(f"{event['at']:%Y-%m-%d %H:%M} UTC  {event['text']}")
-    if outcome.still_open:
-        print("The data ends while a position is still open.")
-    if options.model == "live":
-        print(f"Model calls cost about ${gateway.spent_usd:.4f}")
-    report = folder / f"report-{outcome.cycle.cycle_id}.html"
-    report.write_text(build_report(store, outcome.cycle.alpaca_account_id, outcome.cycle.cycle_id), encoding="utf-8")
-    print(f"Report: {report}")
+    else:
+        print(f"Decision: {outcome.decision}\nReason: {outcome.reason}")
+        for event in store.events(account, outcome.cycle.cycle_id):
+            print(f"{event['at']:%Y-%m-%d %H:%M} UTC  {event['text']}")
+        if outcome.still_open:
+            print("The data ends while a position is still open.")
+        if options.model == "live":
+            print(f"Model calls cost about ${gateway.spent_usd:.4f}")
+    if options.broker == "paper":  # the watch may have closed what an earlier run opened
+        reports += [order.cycle_id for order in store.orders(account)]
+    for cycle_id in dict.fromkeys(reports):
+        if store.load(account, cycle_id):  # a position this program did not open may have no saved cycle
+            report = folder / f"report-{cycle_id}.html"
+            report.write_text(build_report(store, account, cycle_id), encoding="utf-8")
+            print(f"Report: {report}")
     return 0
 
 

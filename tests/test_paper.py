@@ -18,7 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 class Alpaca:
     """Orders fill at once at the quotes. `late` is how often the list of positions is still the old one."""
 
-    def __init__(self, quotes, account="PA1", late=0):
+    def __init__(self, quotes, account="PA1", late=0, refuse=None):
+        self.refuse, self.interrupted = refuse, False
         self.now, self.quotes, self.account, self.late = datetime(2026, 10, 6, 14, 31, tzinfo=timezone.utc), quotes, account, late
         self.held, self.orders, self.sent, self.old_lists = {}, {}, [], []
 
@@ -49,6 +50,8 @@ class Alpaca:
     def answer(self, method, path, params, body):
         now = self.now.isoformat()
         if path == "/account":
+            if self.refuse:
+                return self.refuse, {"code": self.refuse * 100000, "message": "refused"}
             return 200, {
                 "id": str(uuid.uuid4()), "account_number": self.account, "status": "ACTIVE", "currency": "USD",
                 "cash": "100000", "equity": "100000", "last_equity": "100000", "portfolio_value": "100000",
@@ -90,8 +93,9 @@ def start(tmp_path, monkeypatch):
                         "API_BASE_URL": "https://paper-api.alpaca.markets"}.items():
         monkeypatch.setenv(f"ALPACA_{name}", value)
 
-    def run(replay=True, **options):
-        alpaca = Alpaca({q["symbol"]: (q["bid"], q["ask"]) for q in day["chain"]["quotes"]}, **options)
+    def run(replay=True, alpaca=None, command=(), **options):
+        """`command` are the words after run_cycle.py; without them `paper` is called directly."""
+        alpaca = alpaca or Alpaca({q["symbol"]: (q["bid"], q["ask"]) for q in day["chain"]["quotes"]}, **options)
         monkeypatch.setattr(requests.Session, "request", lambda *a, **k: alpaca.request(*a, **k))
 
         class Clock(datetime):
@@ -101,6 +105,8 @@ def start(tmp_path, monkeypatch):
         monkeypatch.setattr(run_cycle, "datetime", Clock)
 
         def sleep(seconds):
+            if alpaca.interrupted:
+                raise KeyboardInterrupt
             # Every 30 seconds for the first ten minutes, then in steps of an hour, for at most five days.
             minutes = (alpaca.now - datetime(2026, 10, 6, 14, 31, tzinfo=timezone.utc)) / timedelta(minutes=1)
             alpaca.now += timedelta(seconds=seconds) if minutes < 10 or alpaca.late else timedelta(hours=1)
@@ -108,8 +114,13 @@ def start(tmp_path, monkeypatch):
                 alpaca.now = datetime(2026, 10, 8, 19, 5, tzinfo=timezone.utc)
             assert minutes < 5 * 24 * 60, "the watch does not end"
         monkeypatch.setattr(run_cycle.time, "sleep", sleep)
-        gateway = ScriptedGateway(ROOT / "fixtures" / "models" / "approved.json")
-        outcome = run_cycle.paper(path if replay else None, gateway, tmp_path / "state")
+        if command:
+            monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
+            monkeypatch.setattr("sys.argv", ["run_cycle.py", *command, "--state", str(tmp_path / "state")])
+            outcome = run_cycle.main()
+        else:
+            gateway = ScriptedGateway(ROOT / "fixtures" / "models" / "approved.json")
+            outcome = run_cycle.paper(path if replay else None, gateway, tmp_path / "state")
         return alpaca, outcome, SqliteCyclePersistence(tmp_path / "state" / "cycles.db").orders("PA1")
     return run
 
@@ -128,3 +139,52 @@ def test_one_order_opens_and_one_order_closes_before_expiry(start, late):
 def test_keys_of_another_account_stop_the_watch_before_anything_is_sent(start, account):
     with pytest.raises(ValueError, match="paper account"):
         start(replay=False, account=account)
+
+
+WATCH = ("--broker", "paper")
+
+
+def test_the_scripted_model_never_trades_on_the_paper_account(start, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(Alpaca, "answer", lambda *a: asked.append(a))
+    with pytest.raises(SystemExit) as stop:
+        start(command=(*WATCH, "--replay", str(ROOT / "fixtures" / "days" / "approved.json")))
+    assert stop.value.code == 2 and "--model live" in capsys.readouterr().err
+    assert asked == []
+
+
+def test_watching_needs_no_model_and_with_nothing_saved_writes_no_report(start, tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    _, code, _ = start(command=WATCH)
+    assert code == 0 and capsys.readouterr().out == "Nothing is open any more.\n"
+    assert not list(tmp_path.rglob("report-*.html"))
+
+
+def test_the_watch_writes_the_report_of_the_cycle_it_closed(start, tmp_path, capsys):
+    day = json.loads((ROOT / "fixtures" / "days" / "approved.json").read_text(encoding="utf-8"))
+    alpaca = Alpaca({q["symbol"]: (q["bid"], q["ask"]) for q in day["chain"]["quotes"]})
+    alpaca.interrupted = True  # the first run is stopped while the position is open
+    with pytest.raises(KeyboardInterrupt):
+        start(alpaca=alpaca)
+    assert any(alpaca.held.values())
+    alpaca.interrupted = False
+    _, code, orders = start(alpaca=alpaca, command=WATCH)
+    report = tmp_path / "state" / f"report-{orders[0].cycle_id}.html"
+    assert code == 0 and not any(alpaca.held.values())
+    assert "<h3>Close (" in report.read_text(encoding="utf-8")
+    assert f"Report: {report}" in capsys.readouterr().out
+
+
+REFUSED = "Alpaca refused the keys; check ALPACA_API_KEY and ALPACA_API_SECRET_KEY in .env"
+
+
+@pytest.mark.parametrize(("status", "text"), [
+    (401, REFUSED), (403, REFUSED), (500, "Alpaca answered with error 500; try again later"),
+])
+def test_an_error_about_the_account_gives_one_short_line(start, monkeypatch, capsys, status, text):
+    monkeypatch.setenv("ALPACA_API_KEY", "key-that-stays-hidden")
+    monkeypatch.setenv("ALPACA_API_SECRET_KEY", "secret-that-stays-hidden")
+    _, code, _ = start(command=WATCH, refuse=status)
+    out, err = capsys.readouterr()
+    assert code == 2 and err == f"Stopped: {text}\n"
+    assert "stays-hidden" not in out + err

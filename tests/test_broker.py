@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from alpaca.trading.enums import OrderClass, OrderSide, OrderType, PositionIntent, TimeInForce
 from alpaca.trading.requests import LimitOrderRequest, OptionLegRequest
@@ -55,6 +56,19 @@ def test_trading_client_uses_url_override():
         paper=True,
         url_override="https://paper-api.alpaca.markets",
     )
+
+
+def test_a_slash_at_the_end_of_the_paper_address_is_not_doubled(monkeypatch):
+    asked = []
+
+    def answer(_session, method, url, **_):
+        asked.append(url)
+        response = requests.Response()
+        response.status_code, response._content = 200, b"[]"
+        return response
+    monkeypatch.setattr(requests.Session, "request", answer)
+    AlpacaConcreteBroker("key", "secret", "https://paper-api.alpaca.markets/", "PA-1").get_positions()
+    assert asked == ["https://paper-api.alpaca.markets/v2/positions"]
 
 
 def test_submit_order_passes_typed_request_with_client_order_id():

@@ -76,7 +76,7 @@ python run_cycle.py --replay fixtures/days/approved.json --model live --max-usd 
 python win_rate_validator.py prices.csv          # your own CSV: date, close, vix
 ```
 
-`--model live` asks real models and needs a key in `.env`. A call that could pass the spending limit is not made. `--broker paper` uses an Alpaca paper account, and the program stops if the account or the address is a live one. `docs/HUMAN.md` lists what this needs. **`--broker paper` also closes option positions in that account that it did not open**, so use an account of its own.
+`--model live` asks real models and needs a key in `.env`. A call that could pass the spending limit is not made. `--broker paper` uses an Alpaca paper account, and the program stops if the account or the address is a live one. With `--replay` it also needs `--model live`: written answers never trade on the account. Without `--replay` it only watches and closes, needs no model key, and writes a report for every saved cycle that has an order. `docs/HUMAN.md` lists what this needs. **`--broker paper` also closes option positions in that account that it did not open**, so use an account of its own.
 
 Each replay starts in a new folder below `state/`. To go on with a run that was stopped, give its folder: `--state state/<folder>`.
 

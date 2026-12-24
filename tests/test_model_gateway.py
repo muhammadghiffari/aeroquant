@@ -128,3 +128,16 @@ def test_a_model_without_a_known_price_stops_with_an_error(keys, monkeypatch):
     monkeypatch.setenv("ANTHROPIC_FAST_MODEL", "claude-something-new")
     with pytest.raises(ValueError, match="price"):
         ModelGateway()
+
+
+@pytest.mark.parametrize("limit", [float("nan"), float("inf"), -1.0])
+def test_a_limit_that_is_not_a_real_amount_is_refused(keys, limit):
+    with pytest.raises(ValueError, match="spending limit"):
+        ModelGateway(max_usd=limit)
+
+
+def test_a_limit_of_zero_refuses_every_call(keys):
+    gateway, client = paid_gateway(0)
+    with pytest.raises(RuntimeError, match="spending limit"):
+        ask(gateway)
+    assert client.calls == 0

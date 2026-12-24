@@ -21,6 +21,7 @@ from decimal import Decimal
 from enum import Enum
 from typing import TYPE_CHECKING
 
+from alpaca.common.exceptions import APIError
 from alpaca.trading.requests import GetOrderByIdRequest
 from requests.adapters import HTTPAdapter
 
@@ -213,7 +214,6 @@ class AlpacaConcreteBroker(AlpacaBroker):
         self._sdk_client = None  # lazily initialized
         self._key = api_key
         self._secret = api_secret
-        self._base_url = base_url
         self._log = logging.getLogger("aeroquant.broker.alpaca")
 
     @property
@@ -228,7 +228,7 @@ class AlpacaConcreteBroker(AlpacaBroker):
                 api_key=self._key,
                 secret_key=self._secret,
                 paper=True,
-                url_override=self._base_url,
+                url_override=PAPER_URL,  # not the given text: a slash at its end would be doubled
             )
             # The SDK sets no time limit. A silent connection would then stop the forced close.
             for prefix in ("https://", "http://"):
@@ -237,7 +237,14 @@ class AlpacaConcreteBroker(AlpacaBroker):
 
     def get_account(self) -> AccountSnapshot:
         client = self._client()
-        acct = client.get_account()
+        try:
+            acct = client.get_account()
+        except APIError as exc:
+            if exc.status_code in (401, 403):
+                raise ValueError(
+                    "Alpaca refused the keys; check ALPACA_API_KEY and ALPACA_API_SECRET_KEY in .env"
+                ) from exc
+            raise RuntimeError(f"Alpaca answered with error {exc.status_code}; try again later") from exc
         _require_paper_account(acct.account_number)
         if acct.account_number != self._account_id:
             raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")

@@ -72,3 +72,7 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - Every call to Alpaca ends after 15 seconds without an answer. The SDK has no limit of its own.
 - A fault with one order or one position is noted, and the others go on. An order the broker does not know any more ends after its lifetime.
 - A single leg now closes with the same rising price as a whole spread. While an unknown short leg is open, no unknown long leg is sold, because it may be its protection.
+
+## Second plan
+
+- `test_made_up_prices_never_reach_the_paper_account` now runs the command with `--model live` and a made-up model key. `--broker paper --replay` with the written answers is refused before the day file is read, so the old command no longer reached the check for generated prices.

@@ -138,8 +138,8 @@ def test_a_live_address_or_account_stops_the_command(environment):
 
 
 def test_made_up_prices_never_reach_the_paper_account():
-    done = command("--broker", "paper", "--replay", "fixtures/days/approved.json", ALPACA_API_KEY="k",
-                   ALPACA_API_SECRET_KEY="s", ALPACA_ACCOUNT_ID="PA1",
+    done = command("--broker", "paper", "--replay", "fixtures/days/approved.json", "--model", "live",
+                   ANTHROPIC_API_KEY="k", ALPACA_API_KEY="k", ALPACA_API_SECRET_KEY="s", ALPACA_ACCOUNT_ID="PA1",
                    ALPACA_API_BASE_URL="https://paper-api.alpaca.markets")
     assert done.returncode == 2 and "generated" in done.stderr
 

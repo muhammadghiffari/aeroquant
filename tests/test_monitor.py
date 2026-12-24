@@ -553,7 +553,7 @@ def bought_leg_gone(tmp_path, script=()):
 
 
 def left_over(caplog):
-    return [r.levelname for r in caplog.records if "left without its protection" in r.getMessage()]
+    return [r.levelname for r in caplog.records if "may have lost its protection" in r.getMessage()]
 
 
 def test_a_sold_leg_left_over_from_a_changed_trade_is_bought_back_at_once(tmp_path, caplog):

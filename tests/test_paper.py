@@ -291,6 +291,21 @@ def test_with_a_saved_order_refused_keys_and_a_wrong_account_still_stop(start, l
     assert len(left_open.sent) == before
 
 
+def test_an_empty_account_figure_stops_the_new_trade_but_not_the_watch(start, left_open, monkeypatch, capsys):
+    real = left_open.answer
+
+    def answer(method, path, params, body):
+        status, data = real(method, path, params, body)
+        return status, data | {"options_buying_power": None} if path == "/account" else data
+    monkeypatch.setattr(left_open, "answer", answer)
+    _, outcome, orders = start(alpaca=left_open)  # with a day file, so it would open a trade
+    assert outcome is None and not any(left_open.held.values())
+    assert [(o.purpose, o.reason, o.status) for o in orders] == [("open", "", "filled"), ("close", "forced_close", "filled")]
+    assert capsys.readouterr().err == (
+        "No new trade: Alpaca gives no options_buying_power for this account; check that it may trade options. "
+        "Open positions are still watched.\n")
+
+
 @pytest.mark.parametrize("broken", ["old cycle", "no space"])
 def test_one_report_that_fails_does_not_stop_the_others(start, left_open, tmp_path, monkeypatch, capsys, broken):
     store = SqliteCyclePersistence(tmp_path / "state" / "cycles.db")

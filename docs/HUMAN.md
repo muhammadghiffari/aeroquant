@@ -57,6 +57,7 @@ Ini belum pernah dijalankan, karena perlu kuncimu. Tidak ada uang asli yang dipa
 4. Saat bursa buka, jalankan `python run_cycle.py --replay <berkasmu> --model live --broker paper --max-usd 1.00`, dan biarkan berjalan sampai berhenti sendiri.
 5. Kalau muncul baris `ERROR` dengan kata "Close the position by hand in Alpaca", program tidak bisa menutup posisi, atau order penutupnya belum terisi. Baris itu menyebut kontraknya. Tutup posisi itu sendiri di dasbor Alpaca sebelum opsinya berakhir. Kalau masih ada order penutup yang berjalan untuk kontrak itu, batalkan dulu.
 6. Kalau program berhenti saat posisi masih terbuka, jalankan `python run_cycle.py --broker paper`. Perintah ini hanya mengawasi dan menutup.
+7. Selama program berjalan, jangan beli atau jual sendiri kontrak yang sama di akun itu, kecuali diminta di langkah 5. Alpaca menggabungkan kontrak yang sama menjadi satu posisi, jadi program tidak bisa membedakan punyamu dan punyanya. Program bisa mengira posisinya rusak, lalu menutupnya terlalu cepat atau menutup posisi yang kamu buka.
 
 ## 8. Kalau mau: hapus kode yang tidak dipakai
 `execution/scheduler.py` tidak dipakai oleh perintah mana pun; `execution/monitor.py` sudah mengerjakan hal yang sama. Mau dihapus bersama tesnya (sekitar 650 baris), atau dibiarkan? Itu pilihanmu.

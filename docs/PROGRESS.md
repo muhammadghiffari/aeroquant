@@ -36,7 +36,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 
 ## The 11 small problems, fixed
 
-The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 535 passed. After the audit fixes: 592 passed.
+The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 535 passed. After the audit fixes: 598 passed.
 
 | # | Problem | Now | Test that proves it |
 |---|---|---|---|
@@ -54,7 +54,7 @@ The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 
 
 ## The audit
 
-`docs/AUDIT.md` has 14 findings. All are fixed, each with its commit. `python -m pytest -q` → 592 passed, `ruff check .` → no errors, and all 7 replay days end with the expected decision.
+`docs/AUDIT.md` has 14 findings. All are fixed, each with its commit. `python -m pytest -q` → 598 passed, `ruff check .` → no errors, and all 7 replay days end with the expected decision.
 
 ## Known limits
 

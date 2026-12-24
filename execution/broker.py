@@ -43,6 +43,10 @@ class BrokerSnapshotUnavailable(RuntimeError):
     """A broker position snapshot could not be obtained; callers must fail closed."""
 
 
+class AccountFigureMissing(ValueError):
+    """The right paper account, but without a figure that a new trade needs."""
+
+
 class BrokerLookupError(RuntimeError):
     """Client-order-ID lookup failed for a reason other than explicit not-found."""
 
@@ -252,7 +256,7 @@ class AlpacaConcreteBroker(AlpacaBroker):
             raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")
         for figure in ("options_buying_power", "equity", "cash", "portfolio_value", "last_equity"):
             if getattr(acct, figure) is None:
-                raise ValueError(f"Alpaca gives no {figure} for this account; check that it may trade options")
+                raise AccountFigureMissing(f"Alpaca gives no {figure} for this account; check that it may trade options")
         return AccountSnapshot(
             # Without borrowed money, and less what open spreads can lose
             buying_power=min(float(acct.options_buying_power), float(acct.equity)),

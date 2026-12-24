@@ -240,7 +240,28 @@ def test_open_positions_are_counted_in_contracts(tmp_path, trades, strays, count
     from tests.test_monitor import Market
 
     market = Market(tmp_path, [{"kind": "refuse"}])
+    (refused,) = market.store.orders("PA-SIM")
+    market.store.save_order(refused.model_copy(update={"status": "rejected"}))
     assert held_positions(market, trades, strays) == count
+
+
+@pytest.mark.parametrize(("status", "filled", "count"), [
+    ("saved", 0, 4), ("accepted", 0, 4),  # one filled condor and an order for three
+    ("partially_filled", 1, 4),  # the filled one is not counted twice
+    ("canceled", 1, 2), ("rejected", 0, 1),  # nothing more can come
+])
+def test_the_unfilled_rest_of_an_opening_order_counts_as_open(tmp_path, status, filled, count):
+    from tests.test_monitor import Market
+
+    market = Market(tmp_path, [{"kind": "refuse"}])
+    (first,) = market.store.orders("PA-SIM")
+    market.store.save_order(first.model_copy(update={"status": "rejected"}))
+    held_positions(market, (1, 1))
+    second = market.store.orders("PA-SIM")[-1]
+    market.store.save_order(second.model_copy(update={"quantity": 3, "status": status, "filled_qty": filled}))
+    for symbol, side, _ in second.legs:
+        market.broker._state["held"][symbol] = filled if side == "BUY" else -filled
+    assert run_cycle.paper_account(market.broker, market.store, second.created_at)["open_positions"] == count
 
 
 def test_two_runs_in_the_same_second_get_their_own_folder(tmp_path):

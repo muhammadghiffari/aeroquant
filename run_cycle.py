@@ -29,7 +29,7 @@ from data_engine.recorded import RecordedEvidenceGatherer
 from evaluation.report import build_report, summarize
 from evaluation.scripted_gateway import ScriptedGateway
 from evaluation.store import SqliteCyclePersistence
-from execution.broker import AlpacaBroker, AlpacaConcreteBroker
+from execution.broker import AccountFigureMissing, AlpacaBroker, AlpacaConcreteBroker
 from execution.monitor import PositionMonitor
 from execution.order_dispatcher import OrderDispatcher
 from execution.sim_broker import SimBroker, SimEvent
@@ -218,6 +218,10 @@ def paper(path: Path | None, gateway, folder: Path) -> Outcome | None:
         while True:
             try:
                 broker.get_account()  # stops here if the keys belong to a live or another account
+                break
+            except AccountFigureMissing as exc:
+                print(f"No new trade: {exc}. Open positions are still watched.", file=sys.stderr)
+                gatherer = None
                 break
             except (RuntimeError, OSError) as exc:
                 if not store.orders(broker.account_id):

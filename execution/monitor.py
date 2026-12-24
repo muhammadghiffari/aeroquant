@@ -138,11 +138,16 @@ class PositionMonitor:
         return expected
 
     def open_contracts(self) -> int:
-        """Open trades, counted in contracts. Every sold leg that no trade here explains counts on its own."""
+        """Open trades, counted in contracts, with what opening orders may still fill.
+
+        Every sold leg that no trade here explains counts on its own.
+        """
         expected = self._expected()
         unknown = sum(
             max(0, expected.get(p.symbol, 0) - p.quantity) for p in self._broker.get_positions() if p.quantity < 0)
-        return sum(quantity for _, quantity in self._held().values()) + unknown
+        unfilled = sum(
+            o.quantity - o.filled_qty for o in self._orders() if o.purpose == "open" and o.status not in FINISHED)
+        return sum(quantity for _, quantity in self._held().values()) + unfilled + unknown
 
     def _lasts(self, key: tuple, what: object = None) -> bool:
         """True if the broker's list has differed in the same way for some minutes."""
@@ -301,26 +306,22 @@ class PositionMonitor:
             return
         left_over = {leg.symbol: sold[leg.symbol] for leg in strays if leg.quantity < 0 and leg.symbol in sold}
         for symbol, cycle_id in left_over.items():
-            self._event(cycle_id, "error", f"The trade was changed outside this program and {symbol} was left without "
+            self._event(cycle_id, "error", f"The trade was changed outside this program and {symbol} may have lost "
                         "its protection: it is bought back now, or as soon as the market is open")
         names = ", ".join(sorted(leg.symbol for leg in strays if leg.symbol not in left_over))
         if names:
             self._event(self._last_cycle(), "position", f"Not opened by this program, closed before expiry: {names}")
         unpriced = {leg.symbol for leg in strays if leg.mark_price is None or not math.isfinite(leg.mark_price)}
-        for leg in strays:
-            due = leg.symbol in left_over or now >= leg.expiration - FORCE_CLOSE_BEFORE
-            if leg.symbol in unpriced and due and in_session(now):
+        due = [leg for leg in strays if leg.symbol in left_over or now >= leg.expiration - FORCE_CLOSE_BEFORE]
+        for leg in due:
+            if leg.symbol in unpriced and in_session(now):
                 self._cannot_close(left_over.get(leg.symbol, self._last_cycle()), f"No price for {leg.symbol}", leg.symbol)
         # Buy back what was sold first. What was bought may protect it, unless it ends before the sold one does.
         ready = [
-            leg for leg in strays if leg.symbol not in unpriced
+            leg for leg in due if leg.symbol not in unpriced
             and (leg.quantity < 0 or all(end > leg.expiration for end in short_ends))
         ]
-        guard = ForceCloseGuard(dte_threshold_hours=FORCE_CLOSE_BEFORE / timedelta(hours=1))
-        at_once = ForceCloseGuard(dte_threshold_hours=math.inf)
-        for close in at_once.assess([leg for leg in ready if leg.symbol in left_over], now) + guard.assess(
-            [leg for leg in ready if leg.symbol not in left_over], now
-        ):
+        for close in ForceCloseGuard(dte_threshold_hours=math.inf).assess(ready, now):
             cycle_id = left_over.get(close.symbol, self._last_cycle())
             if not self._may_send(cycle_id, True, close.symbol):
                 return

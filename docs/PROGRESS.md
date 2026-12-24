@@ -34,16 +34,28 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | Work is on `main` | **not yet** | the owner merges: `docs/HUMAN.md` |
 | Sample report, no placeholders | pass | `docs/sample-report.html`, `README.md` |
 
-## Known small problems, not fixed
+## The 11 small problems, fixed
 
-1. If a closing order never arrived and the position is then closed by hand, the watch does not end by itself.
-2. If the program was off until after expiry, it says "changed outside this program" and does not name the expiry. The simulated broker still fills orders on expired options.
-3. `--max-usd nan` switches the spending limit off.
-4. Wrong Alpaca keys give a long technical error in place of a short message.
-5. The paper address with a slash at the end is accepted but may not work.
-6. With very wide prices, a trade could be approved whose worst price is a payment and not an income. Its largest loss is still counted right.
-7. On a market holiday the forced close sends orders into a closed market, so the next morning starts at a wide limit.
-8. `--broker paper` with the default scripted model can send a trade if the file is named like one of the sample files.
-9. `--broker paper` without `--replay` saves everything but writes no HTML report.
-10. The exposure rule uses the middle price; the loss rule uses the worst price.
-11. `RiskManager` alone trusts the days to expiry it is given. The builder checks them first.
+The plan was `docs/PLAN-2.md`. Whole suite after it: 503 passed.
+
+| # | Problem | Now | Test that proves it |
+|---|---|---|---|
+| 1 | A closing order that never arrived kept the watch alive after the position was closed by hand | The order is given up and the watch ends | `test_a_lost_close_is_given_up_when_the_position_is_gone` |
+| 2 | After expiry the event did not name the expiry, and the simulated broker filled orders on expired options | The event names it; the simulated broker refuses such orders | `test_after_expiry_the_event_names_the_expiry`, `test_an_option_ends_at_its_last_trading_moment` |
+| 3 | `--max-usd nan` switched the spending limit off | `nan`, `inf` and negative limits are refused | `test_a_limit_that_is_not_a_real_amount_is_refused` |
+| 4 | Wrong Alpaca keys gave a long technical error | One short line, exit code 2 | `test_an_error_about_the_account_gives_one_short_line` |
+| 5 | The paper address with a slash at the end might not work | The official address is always the one used | `test_a_slash_at_the_end_of_the_paper_address_is_not_doubled` |
+| 6 | A trade could be approved whose worst price is a payment | Refused with `NO_CREDIT_AT_WORST_PRICE` | `test_a_condor_that_could_bring_in_nothing_is_refused` |
+| 7 | On a market holiday the forced close sent orders into a closed market | Nothing is sent; the next trading day starts at the first price | `test_on_a_holiday_nothing_is_sent_and_the_next_day_starts_at_the_first_price` |
+| 8 | `--broker paper` could trade on written model answers | With `--replay` it needs `--model live` | `test_the_scripted_model_never_trades_on_the_paper_account` |
+| 9 | `--broker paper` without `--replay` wrote no report | It writes one for every saved cycle with an order | `test_the_watch_writes_the_report_of_the_cycle_it_closed` |
+| 10 | The exposure rule used the middle price | It uses the worst price, like the loss rule | `test_the_loss_at_the_worst_price_counts` |
+| 11 | `RiskManager` trusted the days to expiry it was given | It counts them from every leg and the clock | `test_legs_outside_the_range_are_refused`, `test_legs_with_different_expiries_must_all_fit` |
+
+## Known limits
+
+- Nothing was ever run against the real Alpaca service.
+- If Alpaca wrongly says that the market is closed, the forced close waits as long as it says so.
+- If orders are saved and Alpaca keeps giving an error other than refused keys, the program waits until somebody stops it.
+- If the program starts late and the broker drops a position within five minutes after that, the position is not reported.
+- The risk rules read the expiry, strike and kind from the fields of each leg and do not compare them with the contract symbol. The builder does that before.

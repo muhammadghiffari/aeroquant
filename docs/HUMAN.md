@@ -1,38 +1,45 @@
-# Steps only the owner can do
+# Langkah yang hanya bisa dikerjakan pemilik
 
-## Check the 5% bid-ask limit with a real option chain
-No key was available, so the limit was only tried with made-up prices.
-1. During market hours, look at XSP options 1 to 5 days from expiry in the Alpaca dashboard.
-2. Take a put and a call with a delta near 0.20, and the options $5 further out.
-3. For each one work out (ask - bid) / ((ask + bid) / 2).
-4. If the cheap ones are usually above 5%, the program will almost never trade. Choose a new limit, change `max_spread_pct` in `agents/risk_manager.py`, and write the reason in `docs/DECISIONS.md`.
+Yang paling singkat ada di atas. Dua langkah terakhir boleh dilewati.
 
-## Replace old keys
-Keys that were used through the old third-party gateway should be treated as known to others. Make new ones at the provider and delete the old ones.
+## 1. Tanya tiga orang soal nama mereka
+README menyebut Amil, Radith dan Raka. Tanya masing-masing: apakah namanya boleh ada di sana, dan apakah kalimatnya benar?
+- Kalimat tentang Amil dan Radith dibuat dari isi cabang mereka.
+- Raka tidak punya cabang atau commit di repo ini, jadi README hanya mengatakan itu. Kalau kamu tahu apa yang dikerjakan Raka, ganti kalimatnya.
+- Cabang `strategy/radith` disebut tanpa tautan, karena di sana ada alamat server.
 
-## Before the repo is opened to the public
-`docs/START-HERE.md` on the branch `strategy/radith` holds the public address of a server on 4 lines. The branch belongs to Radith, so nothing was changed there.
-1. Agree with Radith to remove those lines.
-2. Removing them does not clean the git history. Find out if the server is still in use, then decide if the history matters.
+## 2. Ganti kunci lama
+Anggap semua kunci yang pernah dipakai lewat gateway lama sudah diketahui orang lain. Buat kunci baru di situs penyedianya, lalu hapus yang lama.
 
-## Optional: one cycle on the paper account
-This was never run, because it needs your keys. Nothing here uses real money.
-1. Copy `.env.example` to `.env` and fill in the paper keys, the account number (it starts with PA) and an Anthropic key.
-2. Make a file with real market data in the form of `data_engine/recorded.py`, with `"generated": false`, less than 5 minutes old. The program has no recorder for this. The hard part is one year of XSP implied volatility.
-3. Run `python run_cycle.py --replay <your file> --model live --broker paper --max-usd 1.00` during market hours, and leave it running until it stops.
-4. If it was stopped with a position open, run `python run_cycle.py --broker paper`. It only watches and closes.
+## 3. Sepakati alamat server dengan Radith
+Lakukan ini sebelum repo dibuka untuk umum. Berkas `docs/START-HERE.md` di cabang `strategy/radith` memuat alamat publik sebuah server di 4 baris. Cabang itu milik Radith, jadi tidak ada yang diubah di sana.
+1. Sepakati dengan Radith untuk menghapus baris-baris itu.
+2. Menghapus baris tidak membersihkan riwayat git. Cari tahu apakah server itu masih dipakai, lalu putuskan apakah riwayatnya perlu diurus.
 
-## Optional: the validator on real prices
-Make a CSV with the columns `date,close,vix` (daily closes of the S&P 500 and of the VIX), then run `python win_rate_validator.py <file>`. Check that the source allows you to use the data, and do not put the file in the repo if it does not allow sharing.
+## 4. Periksa batas 5% dengan harga opsi asli
+Batas selisih harga beli dan jual baru dicoba dengan harga buatan, karena tidak ada kunci.
+1. Saat bursa buka, lihat opsi XSP yang berakhir 1 sampai 5 hari lagi di dasbor Alpaca.
+2. Ambil satu put dan satu call dengan delta sekitar 0.20, lalu opsi yang $5 lebih jauh dari harga sekarang.
+3. Untuk setiap opsi, hitung (ask - bid) / ((ask + bid) / 2).
+4. Kalau opsi yang murah biasanya di atas 5%, program ini hampir tidak akan pernah membuka posisi. Pilih batas baru, ubah `max_spread_pct` di `agents/risk_manager.py`, dan tulis alasannya di `docs/DECISIONS.md`.
 
-## Read the branch and bring it to `main`
-Nothing was pushed. The work is on the local branch `final/end-to-end`; `main` holds only the old plan and two scripts.
-1. Read the changes: `git log --stat origin/strategy/ghiffari..final/end-to-end`.
-2. The push address of this clone was switched off. Set it again with `git remote set-url --push origin https://github.com/muhammadghiffari/aeroquant`.
-3. Push the branch, open a pull request to `main`, wait until CI is green, then merge.
+## 5. Baca, push, pull request, merge
+Belum ada yang di-push. Hasil kerja ada di cabang lokal `final/end-to-end`; `main` hanya berisi rencana lama dan dua skrip.
+1. Baca perubahannya: `git log --stat origin/strategy/ghiffari..final/end-to-end`.
+2. Alamat push di clone ini sengaja dimatikan. Pasang lagi: `git remote set-url --push origin https://github.com/muhammadghiffari/aeroquant`.
+3. Push cabangnya: `git push -u origin final/end-to-end`.
+4. Buka pull request ke `main`, tunggu sampai CI hijau, lalu merge.
 
-## Ask the team before the release
-The README names Amil, Radith and Raka. Ask each of them if the name may be there and if the sentence is right.
-- The sentences about Amil and Radith come from what is on their branches.
-- Raka has no branch and no commits in this repo, so the README says only that. Replace the sentence with what Raka really did, if you know more.
-- The branch `strategy/radith` is named without a link, because of the server address on it.
+## 6. Kalau mau: validator dengan harga asli
+Ini belum dijalankan. Syarat sumber datanya diperiksa pada 24 Desember 2026: FRED menandai seri S&P 500 "pre-approval required" dan melarang isinya disimpan, dan Cboe meminta izin sebelum isinya dipakai. Menerima syarat seperti itu adalah keputusanmu.
+
+Kalau kamu punya data yang boleh dipakai, buat CSV dengan kolom `date,close,vix` (harga penutupan harian S&P 500 dan VIX), lalu jalankan `python win_rate_validator.py <file>`. Jangan taruh berkas itu di repo kalau sumbernya tidak mengizinkan data dibagikan.
+
+## 7. Kalau mau: satu siklus di akun paper
+Ini belum pernah dijalankan, karena perlu kuncimu. Tidak ada uang asli yang dipakai.
+
+**Awas:** `--broker paper` juga menutup posisi opsi di akun itu yang tidak dibuka oleh program ini. Pakai akun paper khusus. Baca dulu "Known limits" di `docs/PROGRESS.md`.
+1. Salin `.env.example` menjadi `.env`, lalu isi kunci paper, nomor akun (dimulai dengan PA) dan kunci Anthropic.
+2. Buat berkas data pasar asli dengan bentuk seperti di `data_engine/recorded.py`, dengan `"generated": false`, dan umurnya kurang dari 5 menit. Program ini tidak punya perekam data. Bagian tersulit adalah volatilitas tersirat XSP selama satu tahun.
+3. Saat bursa buka, jalankan `python run_cycle.py --replay <your file> --model live --broker paper --max-usd 1.00`, dan biarkan berjalan sampai berhenti sendiri.
+4. Kalau program berhenti saat posisi masih terbuka, jalankan `python run_cycle.py --broker paper`. Perintah ini hanya mengawasi dan menutup.

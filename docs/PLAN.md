@@ -1,3 +1,5 @@
+> The newer plan is `docs/PLAN-2.md`.
+
 # AeroQuant Final Implementation Plan
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.

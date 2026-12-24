@@ -438,9 +438,9 @@ class TestOrderIntentValidation:
 # ---------------------------------------------------------------------------
 
 class TestEdgeCases:
-    def test_exposure_exactly_60pct_rejected(self, risk_manager):
-        """60% exposure is at the limit → APPROVED (≤ not <)."""
-        proposal = make_iron_condor_proposal(current_exposure_pct=0.60)
+    def test_exposure_exactly_60pct_approved(self, risk_manager):
+        """60% exposure with the new trade is at the limit → APPROVED (≤ not <)."""
+        proposal = make_iron_condor_proposal(current_exposure_pct=0.50, new_trade_exposure_pct=0.10)
         decision = risk_manager.evaluate(proposal)
         # Max exposure = 60% → 60% is the limit, should be approved
         assert decision.decision == RiskStatus.APPROVED

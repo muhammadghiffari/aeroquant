@@ -22,9 +22,10 @@ HARD RULES (enforced, not optional):
   - Bid-ask spread capped as % of mid
   - Max 6 concurrent positions
   - Max exposure ≤ max_exposure_pct of buying power
+  - Income above zero at the worst price the order accepts
   - TP at 50% of max credit (auto-close when credit_collected >= 0.50 * max_credit)
   - SL at 125% of initial credit (exit when credit_collected <= -1.25 * max_credit)
-  - DTE 1–5 days; reject 0DTE
+  - DTE 1–5 days, counted from the legs and the clock; reject 0DTE
   - Halt new entries at -3% daily realized P&L
   - Halt after 5 consecutive Risk Manager rejections (kill switch)
   - Force-close all short legs before expiry (PRD §9 — enforced by execution layer)
@@ -45,7 +46,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from data_engine.market_time import last_trading_moment
+from data_engine.market_time import last_trading_moment, market_date
 
 logger = logging.getLogger("aeroquant.risk_manager")
 
@@ -100,8 +101,9 @@ class LegSpec(BaseModel):
 
     @property
     def spread_pct(self) -> float:
-        """Bid-ask spread as % of mid price. Key liquidity metric."""
-        return self.spread / self.mid_price if self.mid_price > 0 else float("inf")
+        """Bid-ask spread as % of mid price. A supplied mid above the quotes does not count."""
+        mid = min(self.mid_price, (self.bid_price + self.ask_price) / 2)
+        return self.spread / mid if mid > 0 else float("inf")
 
     @property
     def is_short(self) -> bool:
@@ -122,7 +124,10 @@ class SpreadSpec(BaseModel):
     legs: list[LegSpec] = Field(min_length=2, description="All legs of the spread")
 
     # DTE
-    dte: int = Field(ge=0, le=730, description="Days to expiration")
+    dte: int = Field(
+        ge=0, le=730,
+        description="Days to expiration, for the agents. The Risk Manager counts them from the legs."
+    )
 
     # Net credit/debit from the spread
     net_credit: float = Field(
@@ -222,8 +227,8 @@ class TradeProposal(BaseModel):
         le=1,
         default=0.0,
         description="Exposure of this new trade as fraction of buying power. "
-                    "Derived from spread.max_loss / account_buying_power. "
-                    "Risk Manager adds this to current_exposure_pct to enforce max_exposure_pct."
+                    "The Risk Manager works out its own from the worst price; this one only "
+                    "counts if it is higher."
     )
 
     # Realized P&L (for daily P&L kill switch)
@@ -552,8 +557,9 @@ class RiskManager:
         now = self._clock()
         checks = [
             self._check_defined_risk(proposal),
-            self._check_dte(proposal),
+            self._check_dte(proposal, now),
             self._check_max_loss(proposal),
+            self._check_worst_credit(proposal),
             self._check_liquidity(proposal),
             self._check_exposure(proposal),
             self._check_position_count(proposal),
@@ -593,12 +599,16 @@ class RiskManager:
             f"{uncovered} short contract(s) have no long contract of the same kind and expiry",
         )
 
-    def _check_dte(self, p: TradeProposal) -> RiskCheck:
-        dte, low, high = p.spread.dte, self.params.dte_min, self.params.dte_max
-        rule = "DTE_ZERO_FORBIDDEN" if dte == 0 else "DTE_TOO_SHORT" if dte < low else "DTE_TOO_LONG"
+    def _check_dte(self, p: TradeProposal, now: datetime) -> RiskCheck:
+        """The supplied spread.dte is ignored; every leg must fit, counted from the day in New York."""
+        days = [(leg.expiration.date() - market_date(now)).days for leg in p.spread.legs]
+        first, last = min(days), max(days)
+        low, high = self.params.dte_min, self.params.dte_max
+        rule = "DTE_ZERO_FORBIDDEN" if first == 0 else "DTE_TOO_SHORT" if first < low else "DTE_TOO_LONG"
+        value = str(first) if first == last else f"{first} to {last}"
         return _check(
-            "Days to expiry", rule, str(dte), f"{low} to {high}", low <= dte <= high,
-            f"{dte} days to expiry is outside {low} to {high}",
+            "Days to expiry", rule, value, f"{low} to {high}", low <= first and last <= high,
+            f"{value} days to expiry is outside {low} to {high}",
         )
 
     def _compute_max_loss_from_legs(
@@ -638,6 +648,18 @@ class RiskManager:
             f"({self.params.max_loss_pct:.1%} of buying power)",
         )
 
+    def _check_worst_credit(self, p: TradeProposal) -> RiskCheck:
+        """For one share of one spread, in whole cents: an order cannot ask for less than a cent."""
+        legs = p.spread.legs
+        total = sum((leg.quantity if leg.is_short else -leg.quantity) * _limit_price(leg) for leg in legs)
+        credit = round(total / math.gcd(*(leg.quantity for leg in legs)), 2)
+        value = f"{'receive' if credit > 0 else 'pay'} ${abs(credit):.2f} per share"
+        return _check(
+            "Income at the worst price", "NO_CREDIT_AT_WORST_PRICE", value, "receive more than $0.00",
+            0 < credit < math.inf,
+            f"At the worst price the order accepts, this trade would {value}; a credit is needed",
+        )
+
     def _check_liquidity(self, p: TradeProposal) -> RiskCheck:
         """The leg with the widest bid-ask spread decides."""
         limit = self.params.max_spread_pct
@@ -651,11 +673,14 @@ class RiskManager:
         )
 
     def _check_exposure(self, p: TradeProposal) -> RiskCheck:
-        total, limit = p.current_exposure_pct + p.new_trade_exposure_pct, self.params.max_exposure_pct
+        """The same loss as in the loss rule. A higher figure in the proposal counts, a lower one does not."""
+        loss = self._compute_max_loss_from_legs(p.spread, price=_limit_price)
+        new = max(p.new_trade_exposure_pct, loss / p.account_buying_power)
+        total, limit = p.current_exposure_pct + new, self.params.max_exposure_pct
         return _check(
-            "Total exposure", "MAX_EXPOSURE_EXCEEDED", f"{total:.1%}", f"at most {limit:.0%}", total <= limit,
-            f"Total exposure {total:.1%} (now {p.current_exposure_pct:.1%}, "
-            f"this trade {p.new_trade_exposure_pct:.1%}) is over {limit:.0%}",
+            "Total exposure", "MAX_EXPOSURE_EXCEEDED", f"{total:.2%}", f"at most {limit:.0%}", total <= limit,
+            f"Total exposure {total:.2%} (now {p.current_exposure_pct:.2%}, "
+            f"this trade {new:.2%}) is over {limit:.0%}",
         )
 
     def _check_position_count(self, p: TradeProposal) -> RiskCheck:
@@ -690,7 +715,8 @@ class RiskManager:
         age, limit = now - p.timestamp, self.params.max_quote_age
         return _check(
             "Age of the quotes", "OLD_DATA", f"{age.total_seconds():.0f} s",
-            f"at most {limit.total_seconds():.0f} s", age <= limit,
+            f"at most {limit.total_seconds():.0f} s",
+            timedelta(seconds=-60) <= age <= limit,  # like the builder: a clock may differ by a minute
             f"Old data: the quotes are {age.total_seconds():.0f} seconds old",
         )
 

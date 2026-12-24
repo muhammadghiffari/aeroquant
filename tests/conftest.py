@@ -7,13 +7,14 @@ All fixtures are pure data — no network, no LLM, no Alpaca.
 from __future__ import annotations
 
 import socket
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from typing import Literal
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from data_engine.market_time import market_date
 from data_engine.quant_engine import (
     MarketDataBundle,
     QuantEngine,
@@ -206,6 +207,11 @@ def risk_manager(risk_params) -> RiskManager:
     return RiskManager(params=risk_params)
 
 
+def expiry_in(days: int, now: datetime) -> datetime:
+    """An expiry this many days after the market date, written like the builder does: midnight UTC."""
+    return datetime.combine(market_date(now) + timedelta(days=days), time(), timezone.utc)
+
+
 def make_leg(
     symbol: str = "XSP241205P00550000",
     action: Literal["BUY", "SELL"] = "SELL",
@@ -217,7 +223,7 @@ def make_leg(
     ask: float = 2.05,
 ) -> LegSpec:
     """Helper to create a LegSpec with defaults."""
-    exp = expiration or (datetime(2024, 12, 5, tzinfo=timezone.utc))
+    exp = expiration or expiry_in(3, datetime.now(timezone.utc))
     return LegSpec(
         symbol=symbol,
         action=action,
@@ -245,6 +251,7 @@ def make_iron_condor_proposal(
     consecutive_rejections: int = 0,
     net_credit: float = 2.00,
     dte: int = 3,
+    now: datetime | None = None,
 ) -> TradeProposal:
     """
     Standard Iron Condor proposal — valid by default, can override params.
@@ -253,13 +260,17 @@ def make_iron_condor_proposal(
     Short legs: bid=2.00, ask=2.01 → spread_pct = 0.498% < 5% liquidity limit.
     Long legs: bid=0.05, ask=0.051 → spread_pct = 1.96% < 5% liquidity limit.
     Computed IC max_loss (1 contract per side): ~$1,996 — just under the $2,000 (2%) limit.
+    The legs expire ``dte`` days after ``now``.
     """
+    now = now or datetime.now(timezone.utc)
+    expiration = expiry_in(dte, now)
 
     short_put = make_leg(
         symbol="XSP241205P00555000",
         action="SELL",
         quantity=1,
         strike=555.0,
+        expiration=expiration,
         option_type="put",
         bid=2.00,
         ask=2.01,
@@ -269,6 +280,7 @@ def make_iron_condor_proposal(
         action="BUY",
         quantity=1,
         strike=545.0,
+        expiration=expiration,
         option_type="put",
         bid=0.05,
         ask=0.051,
@@ -278,6 +290,7 @@ def make_iron_condor_proposal(
         action="SELL",
         quantity=1,
         strike=605.0,
+        expiration=expiration,
         option_type="call",
         bid=2.00,
         ask=2.01,
@@ -287,6 +300,7 @@ def make_iron_condor_proposal(
         action="BUY",
         quantity=1,
         strike=615.0,
+        expiration=expiration,
         option_type="call",
         bid=0.05,
         ask=0.051,
@@ -311,6 +325,7 @@ def make_iron_condor_proposal(
 
     return TradeProposal(
         proposal_id="test-prop-001",
+        timestamp=now,
         spread=spread,
         account_buying_power=account_buying_power,
         account_equity=account_buying_power,

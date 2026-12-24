@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agents.risk_manager import RiskManager, RiskParams, RiskStatus, SpreadSpec
+from data_engine.market_time import NEW_YORK
 from tests.conftest import make_iron_condor_proposal, make_leg
 
 
@@ -55,6 +56,70 @@ class TestMaxLoss:
         assert "630.71" in decision.reasons[0]
 
 
+def shown(decision, name):
+    return next(check.value for check in decision.checks if check.name == name)
+
+
+class TestWorstCredit:
+    @pytest.mark.parametrize(("short", "long", "worst"), [
+        # Middle price: 2 x (1.02 - 0.98) = 0.08 income. Worst: 2 x (1.00 x 0.95 - 1.00 x 1.05) = -0.20
+        ((1.00, 1.04), (0.96, 1.00), "pay $0.20 per share"),
+        # Middle price: 2 x (2.10 - 1.90) = 0.40 income. Worst: 2 x (2.10 x 0.95 - 1.90 x 1.05) = 0
+        ((2.10, 2.10), (1.90, 1.90), "pay $0.00 per share"),
+    ])
+    def test_a_condor_that_could_bring_in_nothing_is_refused(self, short, long, worst):
+        proposal = make_iron_condor_proposal()
+        for leg_ in proposal.spread.legs:
+            leg_.bid_price, leg_.ask_price = short if leg_.is_short else long
+            leg_.mid_price = (leg_.bid_price + leg_.ask_price) / 2
+        decision = RiskManager().evaluate(proposal)
+        assert decision.rule_names == ["NO_CREDIT_AT_WORST_PRICE"]
+        assert shown(decision, "Income at the worst price") == worst
+
+    @pytest.mark.parametrize("quantity", [1, 2])
+    def test_a_normal_condor_shows_its_income_for_one_share(self, quantity):
+        # 2 x 2.00 x 0.95 - 2 x 0.051 x 1.05 = 3.6929
+        proposal = make_iron_condor_proposal()
+        for leg_ in proposal.spread.legs:
+            leg_.quantity = quantity
+        decision = RiskManager().evaluate(proposal)
+        assert decision.decision == RiskStatus.APPROVED
+        assert shown(decision, "Income at the worst price") == "receive $3.69 per share"
+
+    def test_an_endless_price_is_not_an_income(self):
+        proposal = make_iron_condor_proposal()
+        short_call = proposal.spread.legs[2]
+        short_call.bid_price = short_call.ask_price = short_call.mid_price = math.inf
+        assert "NO_CREDIT_AT_WORST_PRICE" in RiskManager().evaluate(proposal).rule_names
+
+
+class TestExposure:
+    @pytest.mark.parametrize("claimed", [0.0, 0.00609])
+    def test_the_loss_at_the_worst_price_counts(self, claimed):
+        # 59.38% now. The middle price adds 0.609% and would fit; the worst price adds 0.631%: 60.01%.
+        proposal = make_iron_condor_proposal(current_exposure_pct=0.5938, new_trade_exposure_pct=claimed)
+        decision = RiskManager().evaluate(proposal)
+        assert decision.rule_names == ["MAX_EXPOSURE_EXCEEDED"]
+        assert "this trade 0.63%" in decision.reasons[0]
+
+    def test_a_higher_figure_in_the_proposal_still_counts(self):
+        proposal = make_iron_condor_proposal(current_exposure_pct=0.55, new_trade_exposure_pct=0.06)
+        assert RiskManager().evaluate(proposal).rule_names == ["MAX_EXPOSURE_EXCEEDED"]
+
+
+class TestFiguresOfTheProposal:
+    def test_a_made_up_middle_price_does_not_hide_a_wide_quote(self):
+        proposal = make_iron_condor_proposal()
+        short_put = proposal.spread.legs[0]
+        short_put.ask_price, short_put.mid_price = 2.40, 100.0
+        assert RiskManager().evaluate(proposal).rule_names == ["LIQUIDITY_INSUFFICIENT"]
+
+    def test_quotes_from_the_future_are_refused(self):
+        proposal = make_iron_condor_proposal()
+        proposal.timestamp += timedelta(hours=1)
+        assert RiskManager().evaluate(proposal).rule_names == ["OLD_DATA"]
+
+
 class TestUncoveredShorts:
     @pytest.mark.parametrize("legs", [
         (leg("SELL", "put", 555.0, 2.00), leg("BUY", "call", 605.0, 0.50)),
@@ -79,7 +144,7 @@ class TestRecordedChecks:
     def test_an_approval_lists_every_check_with_its_value_and_limit(self):
         decision = RiskManager().evaluate(make_iron_condor_proposal())
         assert decision.decision == RiskStatus.APPROVED
-        assert len(decision.checks) == 10
+        assert len(decision.checks) == 11
         assert all(check.passed and check.value and check.limit for check in decision.checks)
         by_name = {check.name: check for check in decision.checks}
         assert (by_name["Maximum loss"].value, by_name["Maximum loss"].limit) == ("$630.71", "at most $2,000.00")
@@ -95,20 +160,63 @@ class TestClock:
     NOW = datetime(2026, 10, 6, 14, 30, tzinfo=timezone.utc)
 
     def test_quotes_that_got_old_during_the_debate_are_refused(self):
-        proposal = make_iron_condor_proposal()
-        proposal.timestamp = self.NOW - timedelta(minutes=6)
+        proposal = make_iron_condor_proposal(now=self.NOW)
+        proposal.timestamp -= timedelta(minutes=6)
         decision = RiskManager(clock=lambda: self.NOW).evaluate(proposal)
         assert decision.rule_names == ["OLD_DATA"]
 
     def test_the_intent_expires_five_minutes_after_the_decision(self):
-        proposal = make_iron_condor_proposal()
-        proposal.timestamp = self.NOW
+        proposal = make_iron_condor_proposal(now=self.NOW)
         intent = RiskManager(params=RiskParams(), clock=lambda: self.NOW).evaluate(proposal).order_intent
         assert intent.expires_at == self.NOW + timedelta(minutes=5)
 
     def test_the_deadline_is_the_last_trading_moment_of_the_expiry_day(self):
-        proposal = make_iron_condor_proposal()
-        for leg_ in proposal.spread.legs:
-            leg_.expiration = datetime(2026, 11, 6, tzinfo=timezone.utc)
-        intent = RiskManager().evaluate(proposal).order_intent
+        now = datetime(2026, 11, 3, 15, tzinfo=timezone.utc)
+        proposal = make_iron_condor_proposal(now=now)  # the legs end on 6 November
+        intent = RiskManager(clock=lambda: now).evaluate(proposal).order_intent
         assert intent.force_close_deadline == datetime(2026, 11, 6, 21, tzinfo=timezone.utc)  # 16:00 in New York
+
+
+def day(month, number):
+    return datetime(2026, month, number, tzinfo=timezone.utc)
+
+
+class TestDaysToExpiry:
+    """The proposal always says 3 days. Only the legs and the clock count."""
+
+    NOON = datetime(2026, 10, 6, 16, tzinfo=timezone.utc)
+    EVENING = datetime(2026, 10, 7, 1, 30, tzinfo=timezone.utc)  # still 6 October in New York
+
+    def decide(self, now, put_expiry, call_expiry=None):
+        proposal = make_iron_condor_proposal(dte=3, now=now)
+        for leg_ in proposal.spread.legs:
+            leg_.expiration = put_expiry if leg_.option_type == "put" else call_expiry or put_expiry
+        return RiskManager(clock=lambda: now).evaluate(proposal)
+
+    @pytest.mark.parametrize(("now", "expiry", "rule"), [
+        (NOON, day(10, 6), "DTE_ZERO_FORBIDDEN"),
+        (NOON, datetime(2026, 10, 6, 22, tzinfo=NEW_YORK), "DTE_ZERO_FORBIDDEN"),  # 7 October in UTC only
+        (NOON, day(10, 5), "DTE_TOO_SHORT"),
+        (NOON, day(11, 15), "DTE_TOO_LONG"),
+        (EVENING, day(10, 12), "DTE_TOO_LONG"),  # 5 days in UTC, 6 in New York
+    ])
+    def test_legs_outside_the_range_are_refused(self, now, expiry, rule):
+        assert self.decide(now, expiry).rule_names == [rule]
+
+    @pytest.mark.parametrize(("now", "expiry", "days"), [
+        (EVENING, day(10, 7), "1"),  # 0 days in UTC
+        (datetime(2026, 11, 25, 16, tzinfo=timezone.utc), day(11, 27), "2"),  # over a market holiday
+    ])
+    def test_days_are_calendar_days_in_new_york(self, now, expiry, days):
+        decision = self.decide(now, expiry)
+        assert decision.decision == RiskStatus.APPROVED
+        assert shown(decision, "Days to expiry") == days
+
+    @pytest.mark.parametrize(("call_expiry", "rule", "days"), [
+        (day(10, 6), "DTE_ZERO_FORBIDDEN", "0 to 3"),
+        (day(11, 15), "DTE_TOO_LONG", "3 to 40"),
+    ])
+    def test_legs_with_different_expiries_must_all_fit(self, call_expiry, rule, days):
+        decision = self.decide(self.NOON, day(10, 9), call_expiry)
+        assert decision.rule_names == [rule]
+        assert shown(decision, "Days to expiry") == days

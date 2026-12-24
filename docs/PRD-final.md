@@ -8,7 +8,7 @@ Anyone can clone the repo, run one command without a key, and watch a full tradi
 **What it shows:** how to give a language model a role in a risky process without giving it control.
 
 ## 2. Where the project stands
-Checked on branch `strategy/ghiffari` on 23 December 2026. All 224 tests pass.
+Checked on branch `strategy/ghiffari` on 23 December 2026, before the work began. All 224 tests pass. The state now is in `docs/PROGRESS.md`.
 
 | Works | Missing |
 |---|---|
@@ -31,6 +31,7 @@ Checked on branch `strategy/ghiffari` on 23 December 2026. All 224 tests pass.
 | Semantic memory | Remove it. Nothing depends on it, and it would need another provider |
 | Database | SQLite, one file |
 | Interface | One static HTML report for each cycle. No dashboard server |
+| Risk rules | They use the worst price the order accepts and the real expiry of the legs, not the figures in the proposal |
 | Old competition dates | Remove from code and settings. Keep the forced close before each position's own expiry |
 
 ## 4. Requirements

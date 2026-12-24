@@ -10,7 +10,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | 4 Saving and restart | done | `python -m pytest -q tests/test_store.py tests/test_restart.py tests/test_monitor.py tests/test_dispatch_saving.py` → all pass; stopped before and after every write and every call to the broker, and killed once as a real process |
 | 5 The command | done with the simulated broker | `python run_cycle.py --replay fixtures/days/approved.json` → approved, opened, closed; `python -m pytest -q tests/test_run_cycle.py` → all pass. `--model live` and `--broker paper` were never run: no keys |
 | 6 Attacks | done | `python -m pytest -q tests/test_attacks.py` → 10 passed; 6 attacks, no order reached the broker |
-| 7 Report | done | `python -m pytest -q tests/test_report.py` → 9 passed; `docs/sample-report.html` looked at in Edge at 390 px (light) and 1440 px (dark), no sideways scrolling |
+| 7 Report | done | `python -m pytest -q tests/test_report.py` → 10 passed; `docs/sample-report.html` looked at in Edge at 390 px (light) and 1440 px (dark), no sideways scrolling |
 | 8 Validator | done, but never run on real prices | `python -m pytest -q tests/test_validator.py` → 11 passed, on small series with a known answer. The CSV with real closes and VIX has to come from the owner |
 | 9 Release | done, except the optional paper run (no keys) | README without placeholders; old documents in `docs/history/` |
 | Independent review | done | A reviewer that did not write the code found no critical and 6 important problems. All were reproduced with a test that failed first, or by removing the safety check, and then fixed. The 10 checks that could be removed without a failing test are now all noticed |
@@ -36,7 +36,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 
 ## The 11 small problems, fixed
 
-The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 535 passed.
+The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 535 passed. After the audit fixes: 592 passed.
 
 | # | Problem | Now | Test that proves it |
 |---|---|---|---|
@@ -52,6 +52,10 @@ The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 
 | 10 | The exposure rule used the middle price | It uses the worst price, like the loss rule | `test_the_loss_at_the_worst_price_counts` |
 | 11 | `RiskManager` trusted the days to expiry it was given | It counts them from every leg and the clock | `test_legs_outside_the_range_are_refused`, `test_legs_with_different_expiries_are_refused` |
 
+## The audit
+
+`docs/AUDIT.md` has 14 findings. All are fixed, each with its commit. `python -m pytest -q` → 592 passed, `ruff check .` → no errors, and all 7 replay days end with the expected decision.
+
 ## Known limits
 
 - Nothing was ever run against the real Alpaca service.
@@ -61,3 +65,6 @@ The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 
 - The spending limit counts for each run. A run that is resumed starts at zero again.
 - If the program starts late and the broker drops a position within five minutes after that, the position is not reported.
 - The risk rules read the expiry, strike and kind from the fields of each leg and do not compare them with the contract symbol. The builder does that before.
+- The largest distance of 0.05 from the target delta is a chosen number, not checked on a real option chain.
+- The lock of the paper account holds for one copy of the repo. Two copies can still run on the same account.
+- While the models talk, open positions are not watched. This can last about 7 minutes.

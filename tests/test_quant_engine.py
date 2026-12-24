@@ -144,6 +144,28 @@ class TestIVRankAndPercentile:
         with pytest.raises(ValueError, match="at least 31"):
             engine.compute(bundle)
 
+    @pytest.mark.parametrize(("iv_now", "rank", "percentile"), [
+        (0.15, 25.0, 25.0),  # 63 of the 252 days were lower
+        (0.25, 75.0, 75.0),
+        (0.35, 100.0, 100.0),  # above every day of the year
+        (0.05, 0.0, 0.0),
+    ])
+    def test_the_value_of_now_is_compared_with_the_history(self, engine, closes_252d, iv_now, rank, percentile):
+        """The last row of the history is an older value (0.30, the highest). It must not count as now."""
+        dates = pd.date_range("2024-01-01", periods=252, freq="D", tz=timezone.utc)
+        history = pd.Series(np.linspace(0.10, 0.30, 252), index=dates)
+        metrics = engine.compute(make_complete_bundle(closes_252d, history, iv_atm=iv_now, dte=3))
+        assert metrics.iv_rank == pytest.approx(rank)
+        assert metrics.iv_percentile == pytest.approx(percentile, abs=0.01)
+        assert metrics.iv_high_regime is (rank >= 60)
+        assert metrics.hv_vs_iv_ratio == pytest.approx(metrics.hv30 / iv_now)
+
+    @pytest.mark.parametrize("iv_now", [None, 0.0])
+    def test_without_the_value_of_now_there_is_no_rank(self, engine, closes_252d, iv_series_high_current, iv_now):
+        bundle = make_complete_bundle(closes_252d, iv_series_high_current, iv_atm=iv_now, dte=3)
+        with pytest.raises(ValueError, match="iv_atm"):
+            engine.compute(bundle.model_copy(update={"atm_call_price": 1.0, "atm_put_price": 1.0}))
+
     def test_iv_high_regime_flag(self, engine, iv_series_high_current, closes_252d):
         """iv_high_regime = True when both rank and percentile >= 60."""
         bundle = make_complete_bundle(closes_252d, iv_series_high_current, iv_atm=0.30, dte=3)
@@ -204,13 +226,13 @@ class TestExpectedMove:
         assert metrics.em_quality == DataQuality.PRIMARY
 
     def test_em_no_chain_no_iv(self, engine, closes_252d, iv_series_flat):
-        """Error when neither chain data nor IV+DTE available."""
+        """Error when there is no chain data and the days to expiry are missing."""
         bundle = MarketDataBundle(
             symbol="XSP",
             spot_price=closes_252d.iloc[-1],
             historical_closes=closes_252d,
             historical_iv=iv_series_flat,
-            iv_atm=None,  # missing
+            iv_atm=0.20,
             dte=None,     # missing
         )
         with pytest.raises(ValueError, match="iv_atm or dte"):

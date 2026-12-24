@@ -187,6 +187,43 @@ def test_the_paper_account_figures_come_from_the_broker_and_the_saved_orders(tmp
     assert later["week_realized_pnl_pct"] == later["daily_realized_pnl_pct"]
 
 
+def held_positions(market, trades=(), strays=None):
+    """Condors of this program with these contract counts, all on one expiry, and positions of somebody else."""
+    from evaluation.store import OrderRecord
+    from tests.test_monitor import NOW
+
+    market.broker._state["held"] = {}
+    held = market.broker._state["held"]
+    for number, quantity in enumerate(trades):
+        legs = [(f"XSP261009{kind}{strike + number:05d}000", side, 1) for kind, strike, side in (
+            ("P", 585, "SELL"), ("P", 560, "BUY"), ("C", 610, "SELL"), ("C", 640, "BUY"))]
+        market.store.save_order(OrderRecord(
+            account_id="PA-SIM", client_order_id=f"condor-{number}", cycle_id="c1", purpose="open", quantity=quantity,
+            legs=legs, limit_price=-0.4, created_at=NOW, expires_at=NOW, status="filled", filled_qty=quantity,
+            filled_price=-0.4))
+        held.update({symbol: quantity if side == "BUY" else -quantity for symbol, side, _ in legs})
+    for symbol, quantity in (strays or {}).items():
+        held[symbol] = held.get(symbol, 0) + quantity
+    return run_cycle.paper_account(market.broker, market.store, NOW)["open_positions"]
+
+
+@pytest.mark.parametrize(("trades", "strays", "count"), [
+    ((), {}, 0),
+    ((1, 1, 1), {}, 3),  # one expiry
+    ((1,) * 8, {}, 8),
+    ((2, 1), {}, 3),
+    ((1,), {"XSP261009P00550000": -1, "XSP261009C00650000": -1}, 3),  # two single legs beside a condor
+    ((1,), {"XSP261009P00550000": -4, "XSP261009P00545000": 4}, 5),
+    ((1,), {"XSP261009P00585000": -2}, 3),  # the same contract as in the condor
+    ((), {"XSP261009P00550000": 3}, 0),  # bought legs only
+])
+def test_open_positions_are_counted_in_contracts(tmp_path, trades, strays, count):
+    from tests.test_monitor import Market
+
+    market = Market(tmp_path, [{"kind": "refuse"}])
+    assert held_positions(market, trades, strays) == count
+
+
 def test_two_runs_in_the_same_second_get_their_own_folder(tmp_path):
     moment = datetime(2026, 10, 6, 14, 30, tzinfo=timezone.utc)
     first, second = run_cycle.new_folder(tmp_path, moment), run_cycle.new_folder(tmp_path, moment)

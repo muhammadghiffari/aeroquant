@@ -111,6 +111,12 @@ class RecordedEvidenceGatherer(EvidenceGatherer):
             if last > today or today - last > MAX_HISTORY_GAP:
                 raise ValueError(f"old data: {name} ends on {last}, the day is {today}")
 
+        # Spot and volatility are from as_of of the file. Like elsewhere, clocks may differ by a minute.
+        behind = chain.as_of - day.as_of
+        if behind > timedelta(minutes=1):
+            raise ValueError(
+                f"old data: the volatility is {behind / timedelta(minutes=1):.0f} minutes older than the quotes")
+
         source = "generated" if day.generated else "alpaca_options_chain"
         tier = "generated" if day.generated else chain.data_tier
         contracts: dict[str, dict[str, dict[str, dict]]] = {}

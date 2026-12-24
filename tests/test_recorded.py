@@ -116,6 +116,34 @@ def test_a_history_that_stops_a_week_early_is_old_data(day, tmp_path):
     assert found == "NO_TRADE" and "old data" in why
 
 
+def test_a_high_volatility_yesterday_does_not_allow_a_trade_today(day, tmp_path):
+    day["iv_history"].pop(max(day["iv_history"]))
+    day["iv_history"][max(day["iv_history"])] = 0.26
+    day["iv_atm"] = 0.16
+    found, why = decide(write(tmp_path, day))
+    assert found == "NO_TRADE" and "volatility is too low" in why
+
+
+@pytest.mark.parametrize("value", [None, 0, float("nan"), float("inf")])
+def test_a_volatility_of_now_that_is_missing_or_not_finite_is_refused(day, tmp_path, value):
+    day["iv_atm"] = value
+    with pytest.raises(ValueError, match="iv_atm"):
+        RecordedEvidenceGatherer(write(tmp_path, day))
+
+
+def test_fresh_quotes_do_not_hide_an_old_volatility(day, tmp_path):
+    """Spot and iv_atm are from `as_of` of the file, the quotes from `as_of` of the chain."""
+    path = write(tmp_path, day | {"as_of": "2026-10-06T14:20:00+00:00"})
+    with pytest.raises(ValueError, match="old data: the volatility is 10 minutes older than the quotes"):
+        RecordedEvidenceGatherer(path).gather("XSP")
+
+
+def test_only_strikes_close_to_the_price_give_no_trade(day, tmp_path):
+    day["chain"]["quotes"] = [q for q in day["chain"]["quotes"] if 593 <= int(q["symbol"][-8:]) / 1000 <= 607]
+    found, why = decide(write(tmp_path, day))
+    assert found == "NO_TRADE" and "no pair of contracts fits the target delta" in why
+
+
 def test_the_account_can_come_from_somewhere_else():
     gatherer = RecordedEvidenceGatherer(DAYS / "approved.json", account=lambda base: base | {"open_positions": 6})
     assert gatherer.gather("XSP")["account_context"]["open_positions"] == 6

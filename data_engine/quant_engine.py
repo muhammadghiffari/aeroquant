@@ -13,7 +13,8 @@ Design rules (PRD §5.1 / CLAUDE.md):
 
 FORMULA ASSUMPTIONS (documented per CLAUDE.md "do not invent"):
   1. IV Rank & Percentile: same 252-day (1 trading year) lookback window.
-     - IV Rank  = (current_iv - min_iv_252d) / (max_iv_252d - min_iv_252d) * 100
+     - current_iv is iv_atm, the value of now. The last row of the history may be days old.
+     - IV Rank  = (current_iv - min) / (max - min) * 100, over the 252 days and current_iv
      - IV Percentile = % of days in 252d where IV(t) < current_iv
   2. Expected Move: EM% = IV_annualized * sqrt(DTE / 365)
      (standard practitioner approximation; exact straddle-cost needs chain data)
@@ -28,6 +29,7 @@ if the team decides to revise them.
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timezone
 from enum import Enum
 from typing import Literal
@@ -264,13 +266,16 @@ class QuantEngine:
         """
         closes = data.historical_closes
         ivs = data.historical_iv
+        iv_now = data.iv_atm
+        if not iv_now or not math.isfinite(iv_now):
+            raise ValueError("iv_atm, the volatility of now, is missing or not finite")
 
         # --- HV30 ---
         hv30, hv30_quality = self._compute_hv30(closes)
 
         # --- IV Rank & Percentile ---
-        iv_rank, iv_rank_quality = self._compute_iv_rank(ivs)
-        iv_pct, iv_pct_quality = self._compute_iv_percentile(ivs)
+        iv_rank, iv_rank_quality = self._compute_iv_rank(ivs, iv_now)
+        iv_pct, iv_pct_quality = self._compute_iv_percentile(ivs, iv_now)
 
         # --- Expected Move ---
         em_pct, em_method, em_quality = self._compute_expected_move(data)
@@ -282,12 +287,10 @@ class QuantEngine:
         mom_z, mom_quality = self._compute_momentum_zscore(closes)
 
         # --- Derived fields ---
-        current_iv = ivs.iloc[-1] if len(ivs) > 0 else None
         iv_high = (
             bool(iv_rank >= self.iv_rank_entry_threshold)
             and bool(iv_pct >= self.iv_rank_entry_threshold)
         )
-        hv_vs_iv = (hv30 / current_iv) if current_iv and current_iv > 0 else None
 
         return QuantMetrics(
             hv30=hv30,
@@ -307,7 +310,7 @@ class QuantEngine:
             hv_lookback_days=self.hv_lookback,
             momentum_lookback_days=self.momentum_lookback,
             iv_high_regime=iv_high,
-            hv_vs_iv_ratio=hv_vs_iv,
+            hv_vs_iv_ratio=hv30 / iv_now,
         )
 
     # -------------------------------------------------------------------------
@@ -354,10 +357,10 @@ class QuantEngine:
     # -------------------------------------------------------------------------
 
     def _compute_iv_rank(
-        self, ivs: pd.Series
+        self, ivs: pd.Series, current_iv: float
     ) -> tuple[float, DataQuality]:
         """
-        IV Rank = (current_iv - min_iv_lookback) / (max_iv_lookback - min_iv_lookback) × 100
+        IV Rank = (current_iv - min) / (max - min) × 100, over the lookback and current_iv
 
         Requires at least 31 rows for a meaningful rank.
         """
@@ -371,9 +374,8 @@ class QuantEngine:
             )
 
         iv_window = ivs.iloc[-lookback:]
-        current_iv = iv_window.iloc[-1]
-        min_iv = iv_window.min()
-        max_iv = iv_window.max()
+        min_iv = min(iv_window.min(), current_iv)
+        max_iv = max(iv_window.max(), current_iv)
 
         if max_iv == min_iv:
             rank = 50.0  # flat — all values identical
@@ -390,7 +392,7 @@ class QuantEngine:
     # -------------------------------------------------------------------------
 
     def _compute_iv_percentile(
-        self, ivs: pd.Series
+        self, ivs: pd.Series, current_iv: float
     ) -> tuple[float, DataQuality]:
         """
         IV Percentile = % of days in lookback where IV(t) < current_iv
@@ -405,15 +407,7 @@ class QuantEngine:
                 f"IV Percentile needs at least 31 rows; got {lookback}."
             )
 
-        iv_window = ivs.iloc[-lookback:]
-        current_iv = iv_window.iloc[-1]
-
-        # Count days strictly below current IV (exclude today itself)
-        prior_ivs = iv_window.iloc[:-1]
-        if len(prior_ivs) == 0:
-            pct = 50.0
-        else:
-            pct = float((prior_ivs < current_iv).sum() / len(prior_ivs) * 100)
+        pct = float((ivs.iloc[-lookback:] < current_iv).mean() * 100)
 
         quality = DataQuality.PRIMARY if lookback >= 252 else DataQuality.STALE
         return pct, quality

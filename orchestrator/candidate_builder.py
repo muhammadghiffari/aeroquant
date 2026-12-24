@@ -52,6 +52,9 @@ XSP_MULTIPLIER = 100
 # ATM threshold: strike within this fraction of spot is considered ATM
 ATM_BAND = 0.02   # 2% either side of spot
 
+# Largest distance of a sold contract from its target delta. A chosen number: see docs/DECISIONS.md
+MAX_DELTA_DISTANCE = 0.05
+
 # Liquidity guard: bid-ask spread must be < this fraction of mid
 
 # Source snapshots older than this cannot safely generate executable proposals.
@@ -460,8 +463,9 @@ class XSPCandidateBuilder(CandidateBuilder):
             shorts = [contract for contract in contracts if contract["strike"] > spot]
             target_delta = SHORT_CALL_DELTA_TARGET
             direction = 1.0
-        if not shorts:
-            return None
+        shorts = [  # 1e-9: 0.21 - 0.16 is a little more than 0.05 for a computer
+            contract for contract in shorts if abs(contract["delta"] - target_delta) <= MAX_DELTA_DISTANCE + 1e-9
+        ]
         by_strike = {contract["strike"]: contract for contract in contracts}
         for short in sorted(
             shorts, key=lambda contract: (abs(contract["delta"] - target_delta), contract["strike"])

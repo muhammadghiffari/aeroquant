@@ -341,3 +341,17 @@ def test_no_entry_when_the_forced_close_would_start_at_once(monkeypatch):
     late = builder()
     assert late.build(state=state_for(), mandate=DefaultTradingMandate()) == []
     assert "forced close" in late.reason
+
+
+@pytest.mark.parametrize(("kind", "strike", "delta", "fits"), [
+    ("put", "560.0", -0.21, True), ("put", "560.0", -0.11, True),
+    ("put", "560.0", -0.2101, False), ("put", "560.0", -0.1099, False),
+    ("call", "580.0", 0.21, True), ("call", "580.0", 0.11, True),
+    ("call", "580.0", 0.2101, False), ("call", "580.0", 0.1099, False),
+])
+def test_a_sold_contract_is_at_most_0_05_from_the_target_delta(kind, strike, delta, fits):
+    chain = recorded_chain()
+    chain["contracts"][EXPIRY_STRING][kind][strike]["delta"] = delta
+    builder = XSPCandidateBuilder(clock=lambda: AS_OF)
+    assert bool(builder.build(state=state_for(chain), mandate=DefaultTradingMandate())) is fits
+    assert fits or "no pair of contracts fits the target delta" in builder.reason

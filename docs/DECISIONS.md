@@ -95,3 +95,10 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - An unknown long leg is sold while an unknown short leg is open, if the short one ends later.
 - Each news item is cut to 500 characters before it goes to the model. The saved cycle and the report keep the whole text.
 - Changed tests: `EXPIRED` in `tests/test_monitor.py` has the new wording, because a position closed by hand while the program was off looks the same. `test_an_order_without_a_saved_cycle_gets_no_report` now expects the events on the screen.
+
+## After the audit
+
+- If a trade is changed outside this program and a sold leg is left, that leg is bought back as soon as the change has lasted 5 minutes, whatever the expiry. The list of the broker must stay the same for these 5 minutes; if it changes, they start again, and so they do after a restart. The owner sees an error. All sold legs of such a trade are bought back, also one that still has its protection. Cost if wrong: a list that is incomplete for more than 5 minutes ends a good trade early. A bought leg that is left still waits for the forced close.
+- The volatility of now is `iv_atm`, not the last row of the history. If it is more than one minute older than the quotes, there is no trade. The percentile now counts all 252 days of the history, because now is not one of them.
+- A sold contract may be at most 0.05 away from its target delta of 0.16, so from 0.11 to 0.21. **0.05 is a chosen number. It has not been checked on a real option chain.** If it stops every real day, change `MAX_DELTA_DISTANCE` in `orchestrator/candidate_builder.py` and write the reason here.
+- Open positions are counted in contracts: those of the saved trades, plus every sold contract at the broker that no saved trade explains. The audit proposed the higher of sold puts and sold calls. That would count a single sold put and a single sold call as one. Cost: a condor that this program does not know counts as two.

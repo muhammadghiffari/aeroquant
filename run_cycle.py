@@ -173,7 +173,6 @@ def paper_account(broker: AlpacaBroker, store: SqliteCyclePersistence, now: date
         -(results[o.parent] + o.filled_price) * 100 * o.filled_qty for o in orders
         if o.created_at > now - timedelta(days=7) and o.filled_price is not None and results.get(o.parent) is not None
     )
-    shorts = [p for p in broker.get_positions() if p.quantity < 0]
     rejections = 0
     cycle = store.latest(broker.account_id)
     if cycle and market_date(cycle.completed_at) == market_date(now) and summarize(cycle)[0] == "rejected":
@@ -186,8 +185,7 @@ def paper_account(broker: AlpacaBroker, store: SqliteCyclePersistence, now: date
         "current_exposure_pct": min(1.0, max(0.0, 1 - account.buying_power / account.equity)),
         "daily_realized_pnl_pct": today,
         "week_realized_pnl_pct": min(today, week / account.equity),
-        # An iron condor has two short legs. Counting each expiry and kind can only be too high.
-        "open_positions": len({(p.expiration, p.position_type) for p in shorts}),
+        "open_positions": PositionMonitor(broker, store, clock=lambda: now).open_contracts(),
         "consecutive_rejections": rejections,
     }
 

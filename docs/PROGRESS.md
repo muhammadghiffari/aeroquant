@@ -30,7 +30,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | R9 Report | pass | `tests/test_report.py`, `docs/sample-report.html` |
 | R10 Validator | pass on small test series | `tests/test_validator.py`; never run on real prices |
 | R11 Live-account block | pass | `test_a_live_address_or_account_stops_the_command`, `tests/test_paper.py` |
-| CI is green | **not shown** | nothing was pushed |
+| CI is green | **not shown** | nothing was pushed. The same steps pass in a fresh clone on Linux (see the last section) |
 | Work is on `main` | **not yet** | the owner merges: `docs/HUMAN.md` |
 | Sample report, no placeholders | pass | `docs/sample-report.html`, `README.md` |
 
@@ -55,6 +55,8 @@ The plan was `docs/PLAN-2.md`. Whole suite after it and after the final review: 
 ## The audit
 
 `docs/AUDIT.md` has 14 findings. All are fixed, each with its commit. `python -m pytest -q` → 598 passed, `ruff check .` → no errors, and all 7 replay days end with the expected decision.
+
+**Fresh clone on Linux (24 December 2026, commit 49f1d59):** the steps of `.github/workflows` with Python 3.11.16 in WSL Ubuntu, without `.env`: `ruff check .` → no errors, `pytest -q` → 598 passed, and all 7 replay days end as expected. GitHub itself has not run it.
 
 ## Known limits
 

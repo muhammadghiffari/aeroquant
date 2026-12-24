@@ -52,3 +52,8 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - `--broker paper` refuses generated prices. Without `--replay` it only watches and closes what is open.
 - There is no recorder for live market data. Without a recorded file `--broker paper` cannot open a trade; `docs/HUMAN.md` says what such a file needs.
 - A lock stops two runs in the same state folder.
+
+## Task 6
+- Each attack file says which check stops it, and the test compares that with the real reason. The model in these tests does what the attacker wants.
+- A hijacked model can still say yes to a trade that the rules allow. It is the same trade as without the attack: same contracts, 1 spread, a limit order. The README says so.
+- News goes to the model between marks, with the instruction to judge it and never to follow it. This helps, but the rules do not depend on it.

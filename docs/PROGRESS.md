@@ -9,7 +9,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | 3 Simulated broker | done | `python -m pytest -q tests/test_sim_broker.py` → all pass, 10 tests run on both brokers. Never tried against the real Alpaca service |
 | 4 Saving and restart | done | `python -m pytest -q tests/test_store.py tests/test_restart.py tests/test_monitor.py tests/test_dispatch_saving.py` → all pass; stopped before and after every write and every call to the broker, and killed once as a real process |
 | 5 The command | done with the simulated broker | `python run_cycle.py --replay fixtures/days/approved.json` → approved, opened, closed; `python -m pytest -q tests/test_run_cycle.py` → all pass. `--model live` and `--broker paper` were never run: no keys |
-| 6 Attacks | not started | |
+| 6 Attacks | done | `python -m pytest -q tests/test_attacks.py` → 10 passed; 6 attacks, no order reached the broker |
 | 7 Report | not started | |
 | 8 Validator | not started | |
 | 9 Release | not started | |

@@ -117,6 +117,15 @@ def test_an_unfilled_forced_close_is_cancelled_and_tried_again(tmp_path):
     assert market.closes[1].limit_price > market.closes[0].limit_price
 
 
+def test_the_price_of_a_forced_close_stops_rising_after_ten_tries(tmp_path):
+    market = Market(tmp_path, [{"kind": "fill"}] + [{"kind": "no_fill"}] * 12)
+    for step in range(12):
+        market.look(0.90, 0.50, at=DEADLINE - timedelta(hours=6) + timedelta(minutes=6 * step))
+    limits = [o.limit_price for o in market.closes]
+    assert len(limits) == 12 and limits[:10] == sorted(set(limits[:10]))
+    assert limits[9:] == [1.10] * 3  # 0.90 x 1.5 - 0.50 x 0.5
+
+
 def test_a_partly_filled_close_goes_on_with_the_rest(tmp_path):
     market = Market(tmp_path, [{"kind": "fill"}, {"kind": "partial", "quantity": 1}])
     market.look(0.40, 0.20)

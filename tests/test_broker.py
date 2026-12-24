@@ -206,6 +206,27 @@ def test_the_buying_power_is_without_borrowed_money():
     assert broker.get_account().buying_power == 60_000
 
 
+def account(**changes):
+    broker = _broker()
+    broker._sdk_client = MagicMock()
+    broker._sdk_client.get_account.return_value = SimpleNamespace(**{
+        "account_number": "PA-1", "options_buying_power": "60000", "cash": "1", "portfolio_value": "1",
+        "equity": "100000", "last_equity": "100000"} | changes)
+    return broker
+
+
+def test_the_buying_power_is_never_more_than_the_equity():
+    assert account(options_buying_power="200000").get_account().buying_power == 100_000
+
+
+@pytest.mark.parametrize("missing", ["options_buying_power", "equity", "last_equity", "cash", "portfolio_value"])
+def test_a_missing_account_figure_gives_one_short_line(missing):
+    with pytest.raises(ValueError) as error:
+        account(**{missing: None}).get_account()
+    text = str(error.value)
+    assert missing in text and "options" in text and "\n" not in text and len(text) < 150
+
+
 def test_the_legs_of_an_order_are_asked_for():
     broker = _broker()
     broker._sdk_client = MagicMock()

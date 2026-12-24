@@ -250,6 +250,9 @@ class AlpacaConcreteBroker(AlpacaBroker):
         _require_paper_account(acct.account_number)
         if acct.account_number != self._account_id:
             raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")
+        for figure in ("options_buying_power", "equity", "cash", "portfolio_value", "last_equity"):
+            if getattr(acct, figure) is None:
+                raise ValueError(f"Alpaca gives no {figure} for this account; check that it may trade options")
         return AccountSnapshot(
             # Without borrowed money, and less what open spreads can lose
             buying_power=min(float(acct.options_buying_power), float(acct.equity)),

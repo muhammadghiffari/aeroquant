@@ -51,7 +51,6 @@ class CyclePhase(str, Enum):
     EVIDENCE = "evidence"
     QUANT = "quant"
     CANDIDATES = "candidates"
-    MEMORY = "memory"
     VOLATILITY = "volatility"
     MACRO = "macro"
     TECHNICAL = "technical"
@@ -265,12 +264,6 @@ class CycleState(BaseModel):
         ),
     )
 
-    # ---- Memory context (per-cycle working memory) ----
-    memory_context: dict = Field(
-        default_factory=dict,
-        description="Working memory: episodic retrieval, semantic rules, recent cycles"
-    )
-
     # ---- LLM branch outputs ----
     volatility_report: "VolatilityReport | None" = None
     macro_report: "MacroReport | None" = None
@@ -318,7 +311,7 @@ class CycleState(BaseModel):
 
     @model_validator(mode="after")
     def _reject_secrets_in_untyped_context(self) -> "CycleState":
-        """Keep raw evidence/memory containers from becoming credential stores."""
+        """Keep the raw evidence from becoming credential stores."""
         prohibited = {
             "api_key",
             "api_secret",
@@ -340,7 +333,6 @@ class CycleState(BaseModel):
                     inspect(nested)
 
         inspect(self.evidence)
-        inspect(self.memory_context)
         return self
 
     def to_thread_id(self) -> str:

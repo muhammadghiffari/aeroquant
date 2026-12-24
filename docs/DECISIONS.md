@@ -31,3 +31,24 @@ One line for each decision: what, why, and what it costs if it is wrong.
 - The shared tests run the real adapter against the SDK's own class and models. They showed these faults, now fixed: cancelling called a method the SDK does not have, so it never worked; the status `canceled` and seven others were unknown and caused an error; a failed lookup looked the same as "not found"; every real position stopped the scheduler with an error.
 - The real adapter accepts only `https://paper-api.alpaca.markets` and an account number that starts with PA, and checks that the keys belong to that account.
 - Changed tests in `tests/test_broker.py`: the made-up address became the paper address, because every other address is now refused; and an option expires at 16:00 New York time (21:00 UTC in winter), not at midnight UTC, which was 21 hours too early.
+
+## Task 4
+- One SQLite file for each run holds cycles, orders and events. LangGraph keeps its own checkpoints in a second file beside it.
+- An order is saved before it is sent. If the answer is lost, the program asks the broker for the order by its client ID and never sends a second one with a new ID.
+- The dispatcher looks for an existing order first and checks the expiry after that. The other way round, an order accepted just before a crash would be missed by a late restart.
+- `execution/monitor.py` is new: it follows orders, takes profit, stops the loss and forces the close, without any model. All legs close in one order.
+- The forced close starts 25 hours before the last trading moment, which is 15:00 New York time the day before. With 24 hours it would start at 16:00, just when the market closes. A new trade that would fall inside this time is refused.
+- For a Monday expiry the forced close therefore runs on Monday morning. The position is held over the weekend but not to expiry.
+- Without a price nothing is sent; the next pass tries again. Changed test: `test_emergency_floor_price` expected an order at a made-up price of 0.01 and is now `test_no_price_sends_nothing`.
+- A close may cost 5% or one cent more than the mark for each leg, whichever is more. 5% of a $0.05 option is less than the smallest step in price. Each new try at a forced close adds the same again.
+- A position at the broker that this program did not open is also closed before expiry, short legs first. This uses the existing `ForceCloseGuard`. The tracker in `execution/scheduler.py` is repaired and tested, but the command does not need it.
+- The memory stub and its node are deleted. Changed test: the graph test checks that the node is gone.
+- Parallel branches no longer use LangGraph's `Send`. A cycle stopped during the bull and bear step could not be resumed with it. Changed test: the graph test checks the edges instead.
+- Without a candidate no model is asked, so a day without a trade costs nothing.
+
+## Task 5
+- One market day is one cycle: its ID is the time of the file. The same file never leads to a second trade in the same state folder.
+- Before each live model call the most it can cost is set aside. If that could pass `--max-usd`, the call is not made. A failed call keeps its share, because its real cost is unknown.
+- `--broker paper` refuses generated prices. Without `--replay` it only watches and closes what is open.
+- There is no recorder for live market data. Without a recorded file `--broker paper` cannot open a trade; `docs/HUMAN.md` says what such a file needs.
+- A lock stops two runs in the same state folder.

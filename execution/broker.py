@@ -232,7 +232,8 @@ class AlpacaConcreteBroker(AlpacaBroker):
         if acct.account_number != self._account_id:
             raise ValueError("the keys belong to another paper account than ALPACA_ACCOUNT_ID")
         return AccountSnapshot(
-            buying_power=float(acct.buying_power),
+            # Without borrowed money, and less what open spreads can lose
+            buying_power=min(float(acct.options_buying_power), float(acct.equity)),
             cash=float(acct.cash),
             portfolio_value=float(acct.portfolio_value),
             equity=float(acct.equity),

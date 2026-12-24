@@ -219,47 +219,6 @@ class StubEvidenceGatherer(EvidenceGatherer):
 
 
 # ---------------------------------------------------------------------------
-# SemanticMemory — FinMem/Reflexion boundary
-# ---------------------------------------------------------------------------
-
-
-class SemanticMemory(ABC):
-    """
-    Abstract boundary: semantic (long-term) memory retrieval.
-
-    PRD §6: semantic memory holds generalized rules from Reflexion critique.
-    PRD §5.4: embedding provider is unresolved — this boundary exists so
-    the graph can receive memory context without depending on a specific
-    embedding implementation.
-    """
-
-    @abstractmethod
-    def retrieve(
-        self,
-        cycle_state: "CycleState",
-        limit: int = 5,
-    ) -> list[dict]:
-        """
-        Returns up to `limit` semantically relevant memory entries for the
-        given cycle state (symbol, regime, etc.).
-        Each entry is a dict with keys: rule, source_cycle, confidence.
-        Returns empty list if nothing relevant is found.
-        """
-        ...
-
-
-class StubSemanticMemory(SemanticMemory):
-    """Stub: no-op. Semantic memory returns empty until embedding is wired."""
-
-    def retrieve(
-        self,
-        cycle_state: "CycleState",
-        limit: int = 5,
-    ) -> list[dict]:
-        return []
-
-
-# ---------------------------------------------------------------------------
 # CyclePersistence — storage boundary for cycle results
 # ---------------------------------------------------------------------------
 

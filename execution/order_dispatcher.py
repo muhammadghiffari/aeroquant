@@ -21,6 +21,7 @@ IDEMPOTENCY:
 from __future__ import annotations
 
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -36,6 +37,7 @@ from alpaca.trading.enums import (
 from alpaca.trading.requests import LimitOrderRequest, OptionLegRequest
 
 from agents.risk_manager import RiskDecision, RiskStatus
+from evaluation.store import OrderRecord, SqliteCyclePersistence
 from execution.force_close_guard import CLAIMED_BY_FORCE_CLOSE, CloseOrder
 
 logger = logging.getLogger("aeroquant.dispatcher")
@@ -75,9 +77,13 @@ class OrderDispatcher:
         self,
         broker,  # type: AlpacaBroker
         clock: Callable[[], datetime] | None = None,
+        store: SqliteCyclePersistence | None = None,
+        cycle_id: str = "",
     ) -> None:
         self._broker = broker
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._store = store  # the order is saved here before it is sent
+        self._cycle_id = cycle_id
         self._log = logger
         # Broker-confirmed order IDs in this dispatcher lifetime. The broker still
         # receives the idempotency key, which remains the duplicate guard after a
@@ -143,13 +149,6 @@ class OrderDispatcher:
                 rejected_reason="Options orders must be LIMIT — broker submission blocked",
             )
 
-        now = self._clock()
-        if intent.expires_at.tzinfo is None or now >= intent.expires_at:
-            return DispatchResult(
-                decision=decision,
-                rejected_reason="OrderIntent has expired — broker submission blocked",
-            )
-
         # --- RECONCILE: broker-authoritative idempotency check ---
         try:
             existing = self._find_existing_order(intent.idempotency_key)
@@ -164,11 +163,20 @@ class OrderDispatcher:
                 "dispatch_idempotent_skip proposal=%s order_id=%s",
                 decision.proposal_id, existing
             )
+            self._save(intent, broker_order_id=existing)
             return DispatchResult(
                 decision=decision,
                 broker_order_id=existing,
                 dispatched=False,
                 idempotent_skip=True,
+            )
+
+        # Only after the lookup: an order that was accepted before a crash must be found, however late.
+        now = self._clock()
+        if intent.expires_at.tzinfo is None or now >= intent.expires_at:
+            return DispatchResult(
+                decision=decision,
+                rejected_reason="OrderIntent has expired — broker submission blocked",
             )
 
         # --- BUILD one typed, atomic MLEG request ---
@@ -185,6 +193,7 @@ class OrderDispatcher:
         )
 
         # --- SUBMIT ---
+        self._save(intent)
         try:
             broker_order_id = self._broker.submit_order(
                 order_data=order_payload,
@@ -195,22 +204,43 @@ class OrderDispatcher:
                 "dispatch_broker_error proposal=%s error=%s",
                 decision.proposal_id, exc
             )
-            return DispatchResult(
-                decision=decision,
-                error=str(exc),
-            )
+            # The answer may be lost although the order arrived.
+            broker_order_id = self._look_again(intent.idempotency_key)
+            if broker_order_id is None:
+                return DispatchResult(decision=decision, error=str(exc))
 
         self._log.info(
             "dispatch_submitted proposal=%s broker_order_id=%s",
             decision.proposal_id, broker_order_id
         )
         self._submitted_order_ids[intent.idempotency_key] = broker_order_id
+        self._save(intent, broker_order_id=broker_order_id)
 
         return DispatchResult(
             decision=decision,
             broker_order_id=broker_order_id,
             dispatched=True,
         )
+
+    def _look_again(self, idempotency_key: str) -> str | None:
+        try:
+            return self._broker.find_order_by_client_order_id(idempotency_key)
+        except Exception:  # noqa: BLE001 — still unknown; the monitor asks again
+            return None
+
+    def _save(self, intent, broker_order_id: str | None = None) -> None:
+        if self._store is None:
+            return
+        known = {order.client_order_id: order for order in self._store.orders(intent.account_id)}
+        order = known.get(intent.idempotency_key) or OrderRecord(
+            account_id=intent.account_id, client_order_id=intent.idempotency_key, cycle_id=self._cycle_id,
+            purpose="open", quantity=_mleg_order_quantity(intent), limit_price=_spread_aggregate_limit(intent),
+            legs=[(leg.symbol, leg.action, leg.quantity // _mleg_order_quantity(intent)) for leg in intent.legs],
+            created_at=self._clock(), expires_at=intent.expires_at,
+        )
+        if broker_order_id:
+            order = order.model_copy(update={"broker_order_id": broker_order_id})
+        self._store.save_order(order)
 
     def _find_existing_order(self, idempotency_key: str) -> str | None:
         """
@@ -305,7 +335,8 @@ def _spread_aggregate_limit(intent) -> float:
         * (leg.quantity // order_quantity)
         for leg in intent.legs
     )
-    return round(signed_net_price, 4)
+    # Whole cents, rounded in our favour: never worse than the price that was approved.
+    return math.floor(round(signed_net_price * 100, 6)) / 100
 
 
 @dataclass
@@ -362,6 +393,11 @@ class CloseOrderDispatcher:
         )
 
 
+def _whole_cents(price: float, *, up: bool) -> float:
+    cents = round(price * 100, 6)
+    return max(1, math.ceil(cents) if up else math.floor(cents)) / 100
+
+
 def _build_close_limit_request(close_order: CloseOrder) -> LimitOrderRequest:
     """Build the typed explicit option-close request used by ForceCloseGuard."""
     if close_order.action == "BUY_TO_CLOSE":
@@ -377,7 +413,7 @@ def _build_close_limit_request(close_order: CloseOrder) -> LimitOrderRequest:
         qty=close_order.quantity,
         side=side,
         type=OrderType.LIMIT,
-        limit_price=close_order.limit_price,
+        limit_price=_whole_cents(close_order.limit_price, up=side == OrderSide.BUY),
         time_in_force=TimeInForce.DAY,
         position_intent=position_intent,
     )

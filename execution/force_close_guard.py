@@ -125,7 +125,7 @@ class CloseOrder(BaseModel):
         description="Close order expiry (UTC). Should be today or very short-dated."
     )
     idempotency_key: str = Field(
-        description="Unique key for idempotent submission: f'fc-{leg_id}-{timestamp}'"
+        description="Unique key for idempotent submission: f'fc-{leg_id}-{expiry}', the same after a restart"
     )
     reason: str = Field(
         description="Human-readable reason: 'force_close_before_expiry' or 'force_close_DTE_threshold'"
@@ -173,7 +173,7 @@ class ForceCloseGuard:
 
     def __init__(
         self,
-        dte_threshold_hours: int = DEFAULT_DTE_THRESHOLD * 24,  # Default: 24h = 1 calendar day
+        dte_threshold_hours: float = DEFAULT_DTE_THRESHOLD * 24,  # Default: 24h = 1 calendar day
         pad_pct: float = 0.05,  # 5% limit price pad per PRD §7
     ) -> None:
         self.dte_threshold_hours = dte_threshold_hours
@@ -247,12 +247,14 @@ class ForceCloseGuard:
             # --- DTE threshold check ---
             if dte_hours <= self.dte_threshold_hours:
                 close_order = self._create_close_order(leg, now, dte_hours)
+                if close_order is None:
+                    continue
                 orders.append(close_order)
                 self._claimed_legs[leg.leg_id] = now
 
                 logger.info(
                     "force_close_order_created leg=%s symbol=%s dte_hours=%.1f "
-                    "threshold_hours=%d limit_price=%.4f reason=%s",
+                    "threshold_hours=%.0f limit_price=%.4f reason=%s",
                     leg.leg_id, leg.symbol, dte_hours, self.dte_threshold_hours,
                     close_order.limit_price, close_order.reason
                 )
@@ -322,9 +324,9 @@ class ForceCloseGuard:
         leg: ShortLegPosition,
         now: datetime,
         dte_hours: float,
-    ) -> CloseOrder:
+    ) -> CloseOrder | None:
         """
-        Build a CloseOrder for a short leg.
+        Build a CloseOrder for a leg, or None if there is no price for it.
 
         Limit price: pad 5% toward adverse side per PRD §7.
         BUY_TO_CLOSE: pad ask UP 5% (we're buying to close a short)
@@ -345,15 +347,10 @@ class ForceCloseGuard:
                 base_price = leg.current_bid
                 limit = base_price * (1 - self.pad_pct)
         elif leg.mark_price is not None:
-            # Fallback to mark
-            limit = leg.mark_price * (1 + self.pad_pct)
+            limit = leg.mark_price * (1 + self.pad_pct if is_short else 1 - self.pad_pct)
         else:
-            # Last resort: use mark_price or 0 — order will likely not fill
-            limit = 0.01
-            logger.warning(
-                "force_close_no_price_data leg=%s symbol=%s — using emergency limit price",
-                leg.leg_id, leg.symbol
-            )
+            logger.error("force_close_no_price leg=%s symbol=%s — nothing is sent, trying again", leg.leg_id, leg.symbol)
+            return None
 
         # Expiration: close order expires at end of today (UTC)
         # This ensures it doesn't accidentally persist into the next session
@@ -364,7 +361,7 @@ class ForceCloseGuard:
         reason = (
             "force_close_before_expiry"
             if dte_hours <= 0
-            else f"force_close_DTE_threshold_{self.dte_threshold_hours}h"
+            else f"force_close_DTE_threshold_{self.dte_threshold_hours:g}h"
         )
 
         return CloseOrder(
@@ -374,7 +371,7 @@ class ForceCloseGuard:
             quantity=abs(leg.quantity),
             limit_price=round(limit, 4),
             expiration=close_expires,
-            idempotency_key=f"fc-{leg.leg_id}-{now.strftime('%Y%m%d%H%M%S')}",
+            idempotency_key=f"fc-{leg.leg_id}-{leg.expiration:%Y%m%d}",
             reason=reason,
             dte_hours=round(dte_hours, 2),
         )

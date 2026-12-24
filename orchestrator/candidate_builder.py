@@ -28,7 +28,7 @@ import hashlib
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Callable
 
-from data_engine.market_time import market_date
+from data_engine.market_time import FORCE_CLOSE_BEFORE, last_trading_moment, market_date
 from data_engine.options_pricing import (
     SHORT_PUT_DELTA_TARGET,
     SHORT_CALL_DELTA_TARGET,
@@ -303,6 +303,8 @@ class XSPCandidateBuilder(CandidateBuilder):
             raise NotReady("the expiry is out of the allowed range")
         if evidence_dte != actual_dte:
             raise NotReady("the days to expiry in the evidence and in the chain differ")
+        if last_trading_moment(expiry.date()) - now <= FORCE_CLOSE_BEFORE:
+            raise NotReady("the forced close before expiry would start at once")
 
         put_contracts = self._validated_contracts(
             contracts=contracts,

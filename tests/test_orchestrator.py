@@ -29,7 +29,6 @@ from orchestrator import (
     DefaultCandidateBuilder,
     DefaultTradingMandate,
     StubCyclePersistence,
-    StubSemanticMemory,
     ValidatedCandidate,
     build_graph,
     compile_graph,
@@ -257,7 +256,6 @@ def compiled_workflow(
         mandate=mandate or DefaultTradingMandate(),
         gatherer=gatherer or FixtureEvidenceGatherer(),
         builder=candidate_builder or DefaultCandidateBuilder(),
-        semantic_memory=StubSemanticMemory(),
         quant_engine=QuantEngine(),
         risk_manager=risk_manager or RiskManager(),
         persistence=persistence or StubCyclePersistence(),
@@ -303,17 +301,15 @@ class TestTopologyAndThreadIds:
         compiled = compiled_workflow(checkpointer=saver)
         assert compiled.checkpointer is saver
         required = {
-            "precheck", "evidence", "quant", "candidates", "memory", "volatility", "macro",
+            "precheck", "evidence", "quant", "candidates", "volatility", "macro",
             "technical", "bull", "bear", "chief", "validator", "risk_gate", "persist",
         }
         assert required <= set(compiled.nodes)
-        # StateGraph retains the concrete direct edges even where the compiled
-        # drawable graph cannot render an unbounded Send branch.
+        assert "memory" not in compiled.nodes
         uncompiled = build_graph(
             mandate=DefaultTradingMandate(),
             gatherer=FixtureEvidenceGatherer(),
             builder=DefaultCandidateBuilder(),
-            semantic_memory=StubSemanticMemory(),
             quant_engine=QuantEngine(),
             risk_manager=RiskManager(),
             persistence=StubCyclePersistence(),
@@ -323,7 +319,6 @@ class TestTopologyAndThreadIds:
             ("precheck", "evidence"),
             ("evidence", "quant"),
             ("quant", "candidates"),
-            ("candidates", "memory"),
             ("volatility", "technical"),
             ("macro", "technical"),
             ("bull", "chief"),
@@ -332,8 +327,13 @@ class TestTopologyAndThreadIds:
             ("risk_gate", "persist"),
             ("persist", "__end__"),
         } <= uncompiled.edges
-        assert {send.node for send in __import__("orchestrator.graph", fromlist=["_"])._route_volatility_macro(CycleState(alpaca_account_id="a", cycle_id="c"))} == {"volatility", "macro"}
-        assert {send.node for send in __import__("orchestrator.graph", fromlist=["_"])._route_bull_bear(CycleState(alpaca_account_id="a", cycle_id="c"))} == {"bull", "bear"}
+        from orchestrator.graph import _route_volatility_macro
+
+        waiting = CycleState(alpaca_account_id="a", cycle_id="c")
+        assert set(_route_volatility_macro(waiting)) == {"chief"}, "no model for no candidate"
+        ready = waiting.model_copy(update={"candidate_readiness": CandidateReadiness.READY})
+        assert set(_route_volatility_macro(ready)) == {"volatility", "macro"}
+        assert {("technical", "bull"), ("technical", "bear")} <= uncompiled.edges
 
     def test_thread_id_is_canonical_and_isolated(self):
         same_a = make_thread_config("account-a", "cycle-1")

@@ -257,8 +257,8 @@ class TestLimitPrice:
         assert len(orders) == 1
         assert orders[0].limit_price == pytest.approx(2.00 * 1.05)
 
-    def test_emergency_floor_price(self):
-        """No bid/ask/mark → emergency floor price (0.01)."""
+    def test_no_price_sends_nothing(self):
+        """No bid/ask/mark → no order and no claim, so the next pass tries again."""
         guard = ForceCloseGuard(dte_threshold_hours=24)
         leg = ShortLegPosition(
             leg_id="no-price-leg",
@@ -274,8 +274,8 @@ class TestLimitPrice:
         )
         orders = guard.assess(open_legs=[leg], now=make_now())
 
-        assert len(orders) == 1
-        assert orders[0].limit_price == 0.01  # emergency floor
+        assert orders == []
+        assert guard.get_claimed_legs() == {}
 
 
 # ---------------------------------------------------------------------------

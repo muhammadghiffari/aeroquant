@@ -1,0 +1,249 @@
+"""
+Watches orders and positions and closes them. It never asks a model.
+
+Each pass reads the broker first. A position is what the broker filled, not what was sent.
+A close has a client ID that stays the same until the broker says that order is finished, so
+a lost answer or a restart cannot close a position twice.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Callable
+from datetime import datetime, timedelta
+
+from alpaca.trading.enums import OrderClass, OrderSide, PositionIntent, TimeInForce
+from alpaca.trading.requests import LimitOrderRequest, OptionLegRequest
+
+from data_engine.market_time import FORCE_CLOSE_BEFORE, in_session
+from evaluation.store import OrderRecord, SqliteCyclePersistence
+from execution.broker import FINAL_STATUSES, AlpacaBroker, BrokerPosition, option_details
+from execution.force_close_guard import ForceCloseGuard, ShortLegPosition
+from execution.order_dispatcher import CloseOrderDispatcher
+from orchestrator.boundaries import DefaultExitPolicy
+
+logger = logging.getLogger("aeroquant.monitor")
+
+CLOSE_ORDER_LIFETIME = timedelta(minutes=5)
+FINISHED = {status.value for status in FINAL_STATUSES} | {"not_sent", "closed_elsewhere"}
+
+
+class PositionMonitor:
+    def __init__(self, broker: AlpacaBroker, store: SqliteCyclePersistence, *, clock: Callable[[], datetime]) -> None:
+        self._broker, self._store, self._clock = broker, store, clock
+        self._policy = DefaultExitPolicy()
+
+    def run_once(self) -> bool:
+        """One pass. Returns True while an order or a position still needs watching."""
+        try:
+            for order in self._orders():
+                if order.status not in FINISHED:
+                    self._refresh(order)
+            positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
+            self._close_spreads(positions)
+            self._close_strays(positions)
+            working = any(order.status not in FINISHED for order in self._orders())
+            return working or any(p.position_type for p in self._broker.get_positions())
+        except Exception as exc:  # noqa: BLE001 — whatever went wrong, the next pass tries again
+            logger.exception("monitor pass failed")
+            self._event(self._last_cycle(), "error", f"The broker did not answer; trying again: {exc}")
+            return True
+
+    # --- orders -----------------------------------------------------------------------
+
+    def _refresh(self, order: OrderRecord) -> OrderRecord:
+        """Bring one saved order up to date. An order past its time is cancelled."""
+        now = self._clock()
+        order_id = order.broker_order_id or self._broker.find_order_by_client_order_id(order.client_order_id)
+        if order_id is None:
+            if order.purpose == "open" and now >= order.expires_at:
+                order = order.model_copy(update={"status": "not_sent"})
+                self._store.save_order(order)
+                self._event(order.cycle_id, "order", "The order never reached the broker and has expired")
+            return order
+
+        found = self._broker.get_order(order_id)
+        if found and found.status not in FINAL_STATUSES and now >= order.expires_at:
+            self._broker.cancel_order(order_id)
+            found = self._broker.get_order(order_id)
+        if found is None:
+            raise LookupError(f"the broker does not know order {order_id}")
+        before, order = order, order.model_copy(update={
+            "broker_order_id": order_id, "status": found.status.value,
+            "filled_qty": found.filled_qty, "filled_price": found.filled_avg_price,
+        })
+        if order != before:
+            self._store.save_order(order)
+        if (order.status, order.filled_qty) != (before.status, before.filled_qty):
+            self._event(order.cycle_id, "order", self._describe(order))
+        return order
+
+    def _describe(self, order: OrderRecord) -> str:
+        name = "Opening order" if order.purpose == "open" else f"Closing order ({order.reason.replace('_', ' ')})"
+        text = f"{name}: {order.status.replace('_', ' ')}, {order.filled_qty} of {order.quantity} filled"
+        if not order.filled_qty or order.filled_price is None:
+            return text
+        verb = "received" if order.filled_price < 0 else "paid"
+        text += f", {verb} ${abs(order.filled_price):.2f} per share"
+        opened = next((o for o in self._orders() if o.client_order_id == order.parent), None)
+        if opened and opened.filled_price is not None:
+            result = -(opened.filled_price + order.filled_price) * 100 * order.filled_qty
+            text += f"; result {'-' if result < 0 else ''}${abs(result):,.2f} before fees"
+        return text
+
+    # --- positions this program opened ------------------------------------------------
+
+    def _held(self) -> dict[str, tuple[OrderRecord, int]]:
+        """Opened spreads that are not fully closed, with the number of spreads left."""
+        orders, held = self._orders(), {}
+        for opened in orders:
+            closed = sum(o.filled_qty for o in orders if o.parent == opened.client_order_id)
+            if opened.purpose == "open" and opened.filled_qty > closed and opened.status != "closed_elsewhere":
+                held[opened.client_order_id] = (opened, opened.filled_qty - closed)
+        return held
+
+    def _expected(self) -> dict[str, int]:
+        expected: dict[str, int] = {}
+        for opened, quantity in self._held().values():
+            for symbol, side, ratio in opened.legs:
+                expected[symbol] = expected.get(symbol, 0) + (1 if side == "BUY" else -1) * ratio * quantity
+        return expected
+
+    def _close_spreads(self, positions: dict[str, BrokerPosition]) -> None:
+        expected = self._expected()
+        for opened, quantity in self._held().values():
+            closes = [o for o in self._orders() if o.parent == opened.client_order_id]
+            if opened.status not in FINISHED or any(o.status not in FINISHED | {"saved"} for o in closes):
+                continue  # an order is still working
+            missing = [
+                symbol for symbol, _, _ in opened.legs
+                if symbol not in positions or positions[symbol].quantity * expected[symbol] < expected[symbol] ** 2
+            ]
+            if missing and not any(o.status == "saved" for o in closes):
+                self._store.save_order(opened.model_copy(update={"status": "closed_elsewhere"}))
+                self._event(opened.cycle_id, "position", "The position was changed outside this program")
+                continue
+            self._close_spread(opened, quantity, closes, positions)
+
+    def _close_spread(
+        self, opened: OrderRecord, quantity: int, closes: list[OrderRecord], positions: dict[str, BrokerPosition]
+    ) -> None:
+        now = self._clock()
+        marks = {symbol: positions[symbol].mark_price if symbol in positions else None for symbol, _, _ in opened.legs}
+        for symbol, mark in marks.items():
+            if mark is None or not math.isfinite(mark):
+                self._event(opened.cycle_id, "error", f"No price for {symbol}: nothing is sent, trying again")
+                return
+        deadline = min(option_details(symbol)[0] for symbol, side, _ in opened.legs if side == "SELL")
+        forced = now >= deadline - FORCE_CLOSE_BEFORE
+        if forced:
+            reason = "forced_close"
+        elif opened.filled_price is None:
+            self._event(opened.cycle_id, "error", "The broker gave no opening price: only the forced close will run")
+            return
+        else:
+            cost = sum((1 if side == "SELL" else -1) * ratio * marks[symbol] for symbol, side, ratio in opened.legs)
+            close, reason = self._policy.should_close(entry_credit=-opened.filled_price, cost_to_close=cost)
+            if not close:
+                return
+        if not self._may_send(forced):
+            return
+
+        # An order the broker never confirmed is sent again with the same ID, never with a new one.
+        number = len(closes) + (0 if any(o.status == "saved" for o in closes) else 1)
+        # Each leg may cost 5% or one cent more than its mark. Every new try at a forced close adds the same again.
+        tries = min(number, 10) if forced else 1
+        limit = sum(
+            ratio * (marks[symbol] + tries * max(0.05 * marks[symbol], 0.01)) if side == "SELL"
+            else -ratio * max(0.0, marks[symbol] - tries * max(0.05 * marks[symbol], 0.01))
+            for symbol, side, ratio in opened.legs
+        )
+        order = OrderRecord(
+            account_id=opened.account_id, client_order_id=f"{opened.client_order_id}-close-{number}",
+            cycle_id=opened.cycle_id, purpose="close", parent=opened.client_order_id, reason=reason,
+            quantity=quantity, limit_price=max(0.01, math.ceil(round(limit * 100, 6)) / 100),
+            legs=[(symbol, "BUY" if side == "SELL" else "SELL", ratio) for symbol, side, ratio in opened.legs],
+            created_at=now, expires_at=now + CLOSE_ORDER_LIFETIME,
+        )
+        self._store.save_order(order)
+        try:
+            self._broker.submit_order(_closing_request(order), order.client_order_id)
+        except Exception as exc:  # noqa: BLE001 — the order may have arrived all the same
+            self._event(order.cycle_id, "error", f"Sending the closing order failed: {exc}")
+        self._refresh(order)
+
+    # --- positions this program does not know -----------------------------------------
+
+    def _close_strays(self, positions: dict[str, BrokerPosition]) -> None:
+        orders, now = self._orders(), self._clock()
+        if any(order.status not in FINISHED | {"saved"} for order in orders):
+            return  # the broker's position may still be moving
+        # Read again: the spreads above may just have been closed.
+        positions = {p.symbol: p for p in self._broker.get_positions() if p.position_type}
+        expected, strays = self._expected(), []
+        for symbol, position in positions.items():
+            extra = position.quantity - expected.get(symbol, 0)
+            if extra:
+                strays.append(ShortLegPosition(
+                    leg_id=symbol, symbol=symbol, position_type=position.position_type, strike=position.strike,
+                    expiration=position.expiration, quantity=extra, mark_price=position.mark_price,
+                ))
+        if not strays:
+            return
+        names = ", ".join(sorted(leg.symbol for leg in strays))
+        self._event(self._last_cycle(), "position", f"Not opened by this program, closed before expiry: {names}")
+        # Buy back what was sold first. What was bought protects it, so that goes last.
+        shorts = [leg for leg in strays if leg.quantity < 0]
+        guard = ForceCloseGuard(dte_threshold_hours=FORCE_CLOSE_BEFORE / timedelta(hours=1))
+        for close in guard.assess(shorts or strays, now):
+            if not self._may_send(True):
+                return
+            parent = f"stray-{close.symbol}"
+            earlier = [o for o in orders if o.parent == parent]
+            number = len(earlier) + (0 if any(o.status == "saved" for o in earlier) else 1)
+            close = close.model_copy(update={"idempotency_key": f"{parent}-close-{number}"})
+            order = OrderRecord(
+                account_id=self._broker.account_id, client_order_id=close.idempotency_key,
+                cycle_id=self._last_cycle(), purpose="close", parent=parent, reason="forced_close",
+                quantity=close.quantity, limit_price=close.limit_price, created_at=now,
+                legs=[(close.symbol, "BUY" if close.action == "BUY_TO_CLOSE" else "SELL", 1)],
+                expires_at=now + CLOSE_ORDER_LIFETIME,
+            )
+            self._store.save_order(order)
+            result = CloseOrderDispatcher(self._broker, clock=self._clock).dispatch(close)
+            if result.error:
+                self._event(order.cycle_id, "error", f"Sending the closing order failed: {result.error}")
+            self._refresh(order)
+
+    # --- small helpers ----------------------------------------------------------------
+
+    def _may_send(self, forced: bool) -> bool:
+        """A forced close does not wait for the broker's calendar if the clock says the market is open."""
+        return self._broker.is_market_open() or (forced and in_session(self._clock()))
+
+    def _orders(self) -> list[OrderRecord]:
+        return self._store.orders(self._broker.account_id)
+
+    def _last_cycle(self) -> str:
+        orders = self._orders()
+        return orders[-1].cycle_id if orders else "none"
+
+    def _event(self, cycle_id: str, kind: str, text: str) -> None:
+        if kind != "order" and any(e["text"] == text for e in self._store.events(self._broker.account_id, cycle_id)):
+            return  # said already; a fault that lasts must not fill the list
+        logger.info("%s: %s", kind, text)
+        self._store.add_event(self._broker.account_id, cycle_id, self._clock(), kind, text)
+
+
+def _closing_request(order: OrderRecord) -> LimitOrderRequest:
+    return LimitOrderRequest(
+        qty=order.quantity, limit_price=order.limit_price, time_in_force=TimeInForce.DAY,
+        order_class=OrderClass.MLEG,
+        legs=[
+            OptionLegRequest(
+                symbol=symbol, ratio_qty=ratio, side=OrderSide[side], position_intent=PositionIntent[f"{side}_TO_CLOSE"],
+            )
+            for symbol, side, ratio in order.legs
+        ],
+    )

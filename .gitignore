@@ -4,5 +4,4 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
-state/*.json
-reports/*.json
+state/

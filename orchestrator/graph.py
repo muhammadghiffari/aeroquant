@@ -2,7 +2,7 @@
 orchestrator/graph.py — LangGraph construction and compilation.
 
 PRD §5.4 graph structure:
-  precheck -> evidence -> quant -> candidates -> memory
+  precheck -> evidence -> quant -> candidates
     -> [volatility || macro]   (parallel fan-out)
     -> technical
     -> [bull || bear]          (parallel fan-out)
@@ -16,7 +16,8 @@ Key design decisions:
   - Bounded chief ↔ validator repair loop: max 3 hops.
   - Production compilation uses the official disk-backed ``SqliteSaver``;
     callers can still inject a checkpointer when they own its lifecycle.
-  - Conditional edges for parallel fan-out using Send objects.
+  - Parallel branches read the shared state. ``Send`` would store a copy of it that the
+    strict checkpoint reader refuses, so a stopped cycle could not go on.
   - All LLM nodes use ModelGateway.generate() — never raw clients.
 """
 
@@ -30,9 +31,8 @@ from typing import TYPE_CHECKING
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.sqlite import SqliteSaver
 from langgraph.graph import END, START, StateGraph
-from langgraph.types import Send
 
-from orchestrator.state import CycleState
+from orchestrator.state import CandidateReadiness, CycleState
 
 if TYPE_CHECKING:
     pass
@@ -93,26 +93,15 @@ def _node_update(node):
 # Parallel fan-out helpers
 # ---------------------------------------------------------------------------
 
-def _route_volatility_macro(state: CycleState) -> list[Send]:
+def _route_volatility_macro(state: CycleState) -> list[str]:
     """
-    Conditional edge: memory -> [volatility, macro] in parallel.
+    After candidates: volatility and macro in parallel.
 
-    Uses LangGraph's Send objects for true parallel fan-out.
+    Without a candidate there is nothing to debate: go to the chief, who skips without a model.
     """
-    return [
-        Send(node="volatility", arg=state),
-        Send(node="macro", arg=state),
-    ]
-
-
-def _route_bull_bear(state: CycleState) -> list[Send]:
-    """
-    Conditional edge: technical -> [bull, bear] in parallel.
-    """
-    return [
-        Send(node="bull", arg=state),
-        Send(node="bear", arg=state),
-    ]
+    if state.is_failure() or state.candidate_readiness != CandidateReadiness.READY:
+        return ["chief"]
+    return ["volatility", "macro"]
 
 
 def _route_validator_decision(state: CycleState) -> str:
@@ -171,7 +160,6 @@ def build_graph(
     mandate,
     gatherer,
     builder,
-    semantic_memory,
     quant_engine,
     risk_manager,
     persistence,
@@ -184,7 +172,6 @@ def build_graph(
         mandate: TradingMandate boundary
         gatherer: EvidenceGatherer boundary
         builder: CandidateBuilder boundary
-        semantic_memory: SemanticMemory boundary
         quant_engine: QuantEngine instance (existing deterministic module)
         risk_manager: RiskManager instance (existing deterministic module)
         persistence: CyclePersistence boundary
@@ -221,10 +208,6 @@ def build_graph(
         "candidates",
         _node_update(lambda state: n.node_candidates(state, builder=builder, mandate=mandate, clock=clock)),
     )
-    builder_graph.add_node(
-        "memory",
-        _node_update(lambda state: n.node_memory(state, semantic_memory=semantic_memory)),
-    )
 
     # LLM nodes
     builder_graph.add_node("volatility", _node_update(n.node_volatility))
@@ -251,17 +234,17 @@ def build_graph(
     # Edges
     # -------------------------------------------------------------------------
 
-    # Linear sequence: precheck -> evidence -> quant -> candidates -> memory
+    # Linear sequence: precheck -> evidence -> quant -> candidates
     builder_graph.add_edge(START, "precheck")
     builder_graph.add_edge("precheck", "evidence")
     builder_graph.add_edge("evidence", "quant")
     builder_graph.add_edge("quant", "candidates")
-    builder_graph.add_edge("candidates", "memory")
 
-    # Parallel fan-out: memory -> [volatility, macro]
+    # Parallel fan-out: candidates -> [volatility, macro]
     builder_graph.add_conditional_edges(
-        "memory",
+        "candidates",
         _route_volatility_macro,
+        ["volatility", "macro", "chief"],
     )
 
     # Merge parallel results into technical
@@ -269,10 +252,8 @@ def build_graph(
     builder_graph.add_edge("macro", "technical")
 
     # Parallel fan-out: technical -> [bull, bear]
-    builder_graph.add_conditional_edges(
-        "technical",
-        _route_bull_bear,
-    )
+    builder_graph.add_edge("technical", "bull")
+    builder_graph.add_edge("technical", "bear")
 
     # Merge into chief
     builder_graph.add_edge("bull", "chief")
@@ -315,7 +296,6 @@ def compile_graph(
     mandate,
     gatherer,
     builder,
-    semantic_memory,
     quant_engine,
     risk_manager,
     persistence,
@@ -341,7 +321,6 @@ def compile_graph(
         mandate=mandate,
         gatherer=gatherer,
         builder=builder,
-        semantic_memory=semantic_memory,
         quant_engine=quant_engine,
         risk_manager=risk_manager,
         persistence=persistence,

@@ -17,7 +17,6 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING
 
 
-from model_gateway import ModelGateway
 from orchestrator.state import (
     MAX_REPAIR_HOPS,
     BullBearReport,
@@ -43,11 +42,19 @@ logger = logging.getLogger("aeroquant.nodes")
 _MG = None  # Lazy-initialized ModelGateway singleton
 
 
-def _mg() -> ModelGateway:
+def _mg():
     global _MG
     if _MG is None:
+        from model_gateway import ModelGateway  # slow to load, and a replay does not need it
+
         _MG = ModelGateway()
     return _MG
+
+
+def set_gateway(gateway) -> None:
+    """Choose who answers: the live gateway or a script."""
+    global _MG
+    _MG = gateway
 
 
 def _llm_call(
@@ -336,7 +343,7 @@ def node_quant(
 
         bundle = _bundle_from_state_evidence(ev)
         _assert_finite_bundle(bundle)
-        metrics = engine.compute(bundle)
+        metrics = engine.compute(bundle).model_copy(update={"computed_at": clock()})
         _assert_finite_metrics(metrics)
         tier = _fallback_tier(bundle)
         quality_flags = [f"data_quality:{tier}"] if tier != "primary" else []
@@ -466,59 +473,6 @@ def node_candidates(
         )
     except Exception as exc:
         return _fail_state(state, "candidates", f"CandidateBuilder error: {exc}")
-
-
-# ---------------------------------------------------------------------------
-# 5. memory
-# ---------------------------------------------------------------------------
-
-def node_memory(
-    state: CycleState,
-    *,
-    semantic_memory,  # SemanticMemory
-    episodic_context: dict | None = None,
-) -> CycleState:
-    """
-    Memory: retrieve working + semantic memory context for this cycle.
-
-    PRD §6: layered memory — working (per-cycle), episodic (immutable log),
-    semantic (generalized rules from Reflexion).
-
-    NOTE: Embedding provider is unresolved (PRD §5.4). This node uses the
-    SemanticMemory boundary, which returns empty until wired.
-    """
-    if state.is_failure():
-        return state
-
-    try:
-        semantic_rules = semantic_memory.retrieve(state, limit=5)
-        memory_context = {
-            "semantic_rules": semantic_rules,
-            "episodic": episodic_context or {},
-            "cycle_id": state.cycle_id,
-            "regime": (
-                state.evidence_envelope.regime_signal()
-                if state.evidence_envelope
-                else "unknown"
-            ),
-        }
-        return state.model_copy(
-            deep=True,
-            update={
-                "phase": CyclePhase.MEMORY,
-                "memory_context": memory_context,
-            }
-        )
-    except Exception as exc:
-        # Memory failures are non-fatal — continue without memory context
-        logger.warning("Memory retrieval failed: %s — continuing without memory", exc)
-        return state.model_copy(
-            deep=True,
-            update={
-                "phase": CyclePhase.MEMORY,
-                "memory_context": {"error": str(exc), "semantic_rules": []},
-            }
-        )
 
 
 # ---------------------------------------------------------------------------
@@ -681,7 +635,6 @@ def node_technical(state: CycleState) -> CycleState:
         vol = state.volatility_report
         macro = state.macro_report
         quant = state.quant_metrics
-        memory = state.memory_context or {}
 
         messages = [
             {
@@ -702,7 +655,6 @@ def node_technical(state: CycleState) -> CycleState:
                     f"circuit breaker: {macro.circuit_breaker_active if macro else False}. "
                     f"Momentum Z-Score: {quant.momentum_zscore_20d if quant else 0.0:.2f}. "
                     f"HV/IV ratio: {quant.hv_vs_iv_ratio if quant and quant.hv_vs_iv_ratio else 'N/A'}. "
-                    f"Semantic rules: {memory.get('semantic_rules', [])}. "
                     "Return a TechnicalReport with trend, momentum_score (-3 to 3), "
                     "directional_conviction (0-1), and a one-sentence summary."
                 )

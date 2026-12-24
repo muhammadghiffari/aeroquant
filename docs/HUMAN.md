@@ -14,3 +14,10 @@ Keys that were used through the old third-party gateway should be treated as kno
 `docs/START-HERE.md` on the branch `strategy/radith` holds the public address of a server on 4 lines. The branch belongs to Radith, so nothing was changed there.
 1. Agree with Radith to remove those lines.
 2. Removing them does not clean the git history. Find out if the server is still in use, then decide if the history matters.
+
+## Optional: one cycle on the paper account
+This was never run, because it needs your keys. Nothing here uses real money.
+1. Copy `.env.example` to `.env` and fill in the paper keys, the account number (it starts with PA) and an Anthropic key.
+2. Make a file with real market data in the form of `data_engine/recorded.py`, with `"generated": false`, less than 5 minutes old. The program has no recorder for this. The hard part is one year of XSP implied volatility.
+3. Run `python run_cycle.py --replay <your file> --model live --broker paper --max-usd 1.00` during market hours, and leave it running until it stops.
+4. If it was stopped with a position open, run `python run_cycle.py --broker paper`. It only watches and closes.

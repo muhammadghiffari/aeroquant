@@ -1,9 +1,12 @@
 """New York market time. Everything is stored in UTC; only these rules use local time."""
 
-from datetime import date, datetime, time, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 
 NEW_YORK = ZoneInfo("America/New_York")
+
+# A position is closed from this long before its last trading moment: 15:00 the day before.
+FORCE_CLOSE_BEFORE = timedelta(hours=25)
 
 
 def market_date(moment: datetime) -> date:

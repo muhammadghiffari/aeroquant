@@ -1,7 +1,7 @@
 """
 orchestrator — LangGraph workflow coordinator.
 
-PRD §5.4: precheck -> evidence -> quant -> candidates -> memory
+PRD §5.4: precheck -> evidence -> quant -> candidates
   -> [volatility || macro] -> technical -> [bull || bear]
   -> chief -> validator -> risk_gate -> persist
 
@@ -41,10 +41,8 @@ from orchestrator.boundaries import (
     DefaultExitPolicy,
     DefaultTradingMandate,
     EvidenceGatherer,
-    SemanticMemory,
     StubCyclePersistence,
     StubEvidenceGatherer,
-    StubSemanticMemory,
     TradingMandate,
     ExitPolicy,
 )
@@ -79,14 +77,12 @@ __all__ = [
     "CandidateBuilder",
     "TradingMandate",
     "ExitPolicy",
-    "SemanticMemory",
     "EvidenceGatherer",
     "CyclePersistence",
     "DefaultCandidateBuilder",
     "DefaultTradingMandate",
     "DefaultExitPolicy",
     "StubEvidenceGatherer",
-    "StubSemanticMemory",
     "StubCyclePersistence",
     "XSPCandidateBuilder",
     # Graph

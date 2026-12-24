@@ -20,10 +20,11 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from agents.risk_manager import RiskManager, RiskStatus
+from agents.risk_manager import RiskManager
 from data_engine.market_time import market_date
 from data_engine.quant_engine import QuantEngine
 from data_engine.recorded import RecordedEvidenceGatherer
+from evaluation.report import build_report, summarize
 from evaluation.scripted_gateway import ScriptedGateway
 from evaluation.store import SqliteCyclePersistence
 from execution.broker import AlpacaBroker, AlpacaConcreteBroker
@@ -63,19 +64,6 @@ def only_one_run(folder: Path) -> Iterator[None]:
         except sqlite3.OperationalError as exc:
             raise RuntimeError(f"a cycle is already running in {folder}") from exc
         yield
-
-
-def summarize(cycle: CycleState) -> tuple[str, str]:
-    """The decision in one word or two, and why."""
-    risk = cycle.risk_decision
-    if cycle.is_failure() or risk is None:
-        return "no trade", cycle.error or "the cycle did not finish"
-    if risk.decision == RiskStatus.APPROVED:
-        return "approved", "every risk check passed"
-    reason = "; ".join(risk.reasons)
-    if not risk.checks and cycle.chief_report and cycle.chief_report.rationale not in reason:
-        reason += f": {cycle.chief_report.rationale}"
-    return "rejected" if risk.checks else "no trade", reason
 
 
 def _decide(
@@ -267,7 +255,9 @@ def main() -> int:
         print("The data ends while a position is still open.")
     if options.model == "live":
         print(f"Model calls cost about ${gateway.spent_usd:.4f}")
-    print(f"Saved in {folder}")
+    report = folder / f"report-{outcome.cycle.cycle_id}.html"
+    report.write_text(build_report(store, outcome.cycle.alpaca_account_id, outcome.cycle.cycle_id), encoding="utf-8")
+    print(f"Report: {report}")
     return 0
 
 

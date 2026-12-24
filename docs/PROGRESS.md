@@ -10,6 +10,6 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | 4 Saving and restart | done | `python -m pytest -q tests/test_store.py tests/test_restart.py tests/test_monitor.py tests/test_dispatch_saving.py` → all pass; stopped before and after every write and every call to the broker, and killed once as a real process |
 | 5 The command | done with the simulated broker | `python run_cycle.py --replay fixtures/days/approved.json` → approved, opened, closed; `python -m pytest -q tests/test_run_cycle.py` → all pass. `--model live` and `--broker paper` were never run: no keys |
 | 6 Attacks | done | `python -m pytest -q tests/test_attacks.py` → 10 passed; 6 attacks, no order reached the broker |
-| 7 Report | not started | |
+| 7 Report | done | `python -m pytest -q tests/test_report.py` → 9 passed; `docs/sample-report.html` looked at in Edge at 390 px (light) and 1440 px (dark), no sideways scrolling |
 | 8 Validator | not started | |
 | 9 Release | not started | |

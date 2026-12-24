@@ -38,7 +38,7 @@ Some words: a *condor* is a trade with four options. Two are sold (they bring in
    - **Problem:** It counts each expiry and kind once. The comment says that this "can only be too high". That is wrong. Tried: 8 condors with one expiry are counted as 2.
    - **Fix:** Count sold contracts: add up the sold puts, add up the sold calls, and take the higher sum. With 1 contract for each trade this is exact. Add a test with three condors on one expiry.
    - **If we skip it:** Many trades can be open on one day. Only the 60% exposure rule still stops them.
-- **Status:** fixed (8884846)
+- **Status:** fixed (8884846, 37803f5)
 
 ## Should fix
 

@@ -5,8 +5,8 @@ PRD §5.4: CandidateBuilder, TradingMandate, and ExitPolicy are replaceable
 black-box boundaries. The strategy logic behind them stays owned by §3/§8 of
 the PRD, not by this file.
 
-These stubs provide the smallest interface needed for graph wiring and tests.
-Each stub is designed to be replaced with a real implementation without
+They provide the smallest interface needed for graph wiring and tests.
+Each one is designed to be replaced with a real implementation without
 touching the graph nodes themselves.
 
 MCP COMPLIANCE NOTE (PRD §12 open item):
@@ -19,15 +19,12 @@ MCP COMPLIANCE NOTE (PRD §12 open item):
 
 from __future__ import annotations
 
-import logging
 import math
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from orchestrator.state import CycleState, ValidatedCandidate
-
-logger = logging.getLogger("aeroquant.boundaries")
 
 
 # ---------------------------------------------------------------------------
@@ -112,28 +109,6 @@ class CandidateBuilder(ABC):
         ...
 
 
-class DefaultCandidateBuilder(CandidateBuilder):
-    """Explicit no-op until deterministic contract selection is implemented.
-
-    There is no current CandidateBuilder/contract-selection implementation in the
-    repository.  Returning no candidates deliberately produces the graph's
-    ``CANDIDATE_NOT_READY`` safe-rejection path.
-    """
-
-    def build(
-        self,
-        *,
-        state: "CycleState",
-        mandate: TradingMandate,
-    ) -> list["ValidatedCandidate"]:
-        logger.info(
-            "DefaultCandidateBuilder is intentionally unimplemented; "
-            "no deterministic candidates produced cycle=%s",
-            state.cycle_id,
-        )
-        return []
-
-
 # ---------------------------------------------------------------------------
 # ExitPolicy — when and how to close existing positions
 # ---------------------------------------------------------------------------
@@ -202,22 +177,6 @@ class EvidenceGatherer(ABC):
 
 
 
-
-class StubEvidenceGatherer(EvidenceGatherer):
-    """Stub: returns no evidence. The graph will fail closed for entry cycles."""
-
-    def gather(
-        self,
-        symbol: str,
-        bundle_type: Literal["full", "snapshot"] = "snapshot",
-    ) -> dict:
-        logger.warning(
-            "StubEvidenceGatherer: no live data wired. "
-            "Evidence gathering will return empty — use fixtures in tests."
-        )
-        return {}
-
-
 # ---------------------------------------------------------------------------
 # CyclePersistence — storage boundary for cycle results
 # ---------------------------------------------------------------------------
@@ -249,30 +208,3 @@ class CyclePersistence(ABC):
     def latest(self, alpaca_account_id: str) -> "CycleState | None":
         """Load the most recent completed cycle for this account."""
         ...
-
-
-class StubCyclePersistence(CyclePersistence):
-    """Stub: in-memory only. No database. Use for tests only."""
-
-    def __init__(self) -> None:
-        self._store: dict[str, "CycleState"] = {}
-
-    def _key(self, alpaca_account_id: str, cycle_id: str) -> str:
-        return f"{alpaca_account_id}:{cycle_id}"
-
-    def save(self, cycle_state: "CycleState") -> tuple[bool, str]:
-        self._store[self._key(cycle_state.alpaca_account_id, cycle_state.cycle_id)] = (
-            cycle_state
-        )
-        return True, ""
-
-    def load(self, alpaca_account_id: str, cycle_id: str) -> "CycleState | None":
-        return self._store.get(self._key(alpaca_account_id, cycle_id))
-
-    def latest(self, alpaca_account_id: str) -> "CycleState | None":
-        matches = [
-            s for key, s in self._store.items() if key.startswith(f"{alpaca_account_id}:")
-        ]
-        if not matches:
-            return None
-        return max(matches, key=lambda s: s.started_at)

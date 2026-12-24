@@ -137,8 +137,7 @@ class SpreadSpec(BaseModel):
     )
     max_credit: float = Field(
         ge=0,
-        description="Maximum potential credit = sum of short-leg credits at open. "
-                    "Used for TP/SL thresholds."
+        description="Maximum potential credit = sum of short-leg credits at open."
     )
     max_loss: float = Field(
         ge=0,
@@ -360,14 +359,6 @@ class OrderIntent(BaseModel):
         description="Always limit — PRD §7"
     )
 
-    # TP/SL parameters
-    tp_credit_threshold: float = Field(
-        description="Close when credit_collected >= this. TP at 50% of max credit."
-    )
-    sl_credit_threshold: float = Field(
-        description="Exit when credit_collected <= this. SL at 125% of initial credit."
-    )
-
     # MLEG note for execution layer
     mleg_atomic: bool = Field(
         default=True,
@@ -466,7 +457,6 @@ class RiskParams:
 
     # Position sizing
     max_loss_pct: float = 0.02  # Max loss ≤ 2% of buying power per trade
-    min_loss_pct: float = 0.003  # Not enforced
 
     # Exposure
     max_exposure_pct: float = 0.60  # Max 60% of buying power deployed at once
@@ -475,16 +465,9 @@ class RiskParams:
     # Liquidity (bid-ask spread cap)
     max_spread_pct: float = 0.05  # Reject if any leg's spread > 5% of mid
 
-    # Entry filter
-    iv_rank_entry_threshold: float = 60.0  # Per PRD §5.1: >60 is "strong mandate"
-
     # DTE
     dte_min: int = 1
     dte_max: int = 5
-
-    # TP / SL
-    tp_frac: float = 0.50  # 50% of max credit
-    sl_frac: float = 1.25  # 125% of initial credit (exit at loss)
 
     # Quotes older than this may not lead to an order
     max_quote_age: timedelta = timedelta(minutes=5)
@@ -738,12 +721,6 @@ class RiskManager:
     def _build_order_intent(self, proposal: TradeProposal, now: datetime) -> OrderIntent:
         """Construct an execution-ready OrderIntent from an approved proposal."""
         spread = proposal.spread
-        params = self.params
-
-        # TP/SL thresholds based on max credit
-        tp_threshold = params.tp_frac * spread.max_credit  # Close at 50% of max credit
-        sl_threshold = -params.sl_frac * spread.max_credit  # Exit at -125% of max credit
-
         # Limit price: pad ±5% toward adverse side per PRD §7
         # For SELL legs: pad bid DOWN (lower = more conservative)
         # For BUY legs: pad ask UP (higher = more conservative)
@@ -773,8 +750,6 @@ class RiskManager:
             proposal_id=proposal.proposal_id,
             account_id="",  # Set by orchestrator before execution
             legs=leg_intents,
-            tp_credit_threshold=round(tp_threshold, 4),
-            sl_credit_threshold=round(sl_threshold, 4),
             mleg_atomic=True,
             # Execution layer sets the actual order expiry / good_till_canceled.
             # Set to 5 minutes in future so this OrderIntent is never invalid at submission.

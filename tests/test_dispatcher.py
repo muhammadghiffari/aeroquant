@@ -113,8 +113,6 @@ def approved_decision():
         proposal_id="test-prop-001",
         account_id="test-account",
         legs=leg_intents,
-        tp_credit_threshold=1.00,
-        sl_credit_threshold=-1.25,
         expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
         idempotency_key="intent-test-prop-001",
     )
@@ -208,8 +206,6 @@ class TestIdempotency:
                 proposal_id="other-prop",
                 account_id="test-account",
                 legs=approved_decision.order_intent.legs,
-                tp_credit_threshold=1.0,
-                sl_credit_threshold=-1.25,
                 expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
                 idempotency_key="intent-other",
             ),
@@ -244,8 +240,6 @@ class TestLimitOrderOnly:
                 account_id="test",
                 legs=[],
                 order_type="market",
-                tp_credit_threshold=0.0,
-                sl_credit_threshold=0.0,
                 expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
                 idempotency_key="x",
             )
@@ -334,8 +328,6 @@ class TestSignedMlegPricing:
             proposal_id="price-proposal",
             account_id="test-account",
             legs=legs,
-            tp_credit_threshold=0.0,
-            sl_credit_threshold=0.0,
             expires_at=datetime(2099, 1, 1, tzinfo=timezone.utc),
             idempotency_key="price-intent",
         )

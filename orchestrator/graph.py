@@ -134,23 +134,6 @@ def _route_validator_decision(state: CycleState) -> str:
     return "chief"
 
 
-def _route_chief_repair(state: CycleState) -> str:
-    """
-    After chief in the repair loop: go back to validator (not back to evidence/quant).
-    This keeps repair focused on the proposal, not the full cycle.
-    """
-    return "validator"
-
-
-def _route_risk_gate_decision(state: CycleState) -> str:
-    """
-    After risk_gate:
-      - APPROVED -> persist (with execution handoff)
-      - REJECTED -> persist (with rejection record)
-    """
-    return "persist"
-
-
 # ---------------------------------------------------------------------------
 # Graph builder
 # ---------------------------------------------------------------------------

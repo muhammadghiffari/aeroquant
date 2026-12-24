@@ -192,13 +192,8 @@ def make_complete_bundle(
 
 @pytest.fixture
 def risk_params() -> RiskParams:
-    """Default risk parameters matching PRD §8.
-
-    min_loss_pct=0.001 → $100 minimum loss on $100k account.
-    This allows a default Iron Condor (max_loss ~$950) to pass,
-    while a micro-trade ($2 max loss) still fails.
-    """
-    return RiskParams(min_loss_pct=0.001)
+    """Default risk parameters matching PRD §8."""
+    return RiskParams()
 
 
 @pytest.fixture

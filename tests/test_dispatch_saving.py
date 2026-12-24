@@ -19,7 +19,7 @@ def decision(sell=0.951, buy=0.543):
     return RiskDecision(
         decision=RiskStatus.APPROVED, proposal_id="p",
         order_intent=OrderIntent(
-            intent_id="i", proposal_id="p", account_id="PA-SIM", tp_credit_threshold=1, sl_credit_threshold=1,
+            intent_id="i", proposal_id="p", account_id="PA-SIM",
             legs=[LegIntent(symbol=SHORT, action="SELL", quantity=1, limit_price=sell, expiration=day),
                   LegIntent(symbol=LONG, action="BUY", quantity=1, limit_price=buy, expiration=day)],
             expires_at=NOW + timedelta(minutes=5), idempotency_key="open-1"))

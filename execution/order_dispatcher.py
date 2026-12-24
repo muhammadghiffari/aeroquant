@@ -85,10 +85,6 @@ class OrderDispatcher:
         self._store = store  # the order is saved here before it is sent
         self._cycle_id = cycle_id
         self._log = logger
-        # Broker-confirmed order IDs in this dispatcher lifetime. The broker still
-        # receives the idempotency key, which remains the duplicate guard after a
-        # restart; this map prevents duplicate submission in this process.
-        self._submitted_order_ids: dict[str, str] = {}
 
     def dispatch(self, decision: RiskDecision) -> DispatchResult:
         """
@@ -213,7 +209,6 @@ class OrderDispatcher:
             "dispatch_submitted proposal=%s broker_order_id=%s",
             decision.proposal_id, broker_order_id
         )
-        self._submitted_order_ids[intent.idempotency_key] = broker_order_id
         self._save(intent, broker_order_id=broker_order_id)
 
         return DispatchResult(
@@ -251,11 +246,7 @@ class OrderDispatcher:
         # The account-scoped broker lookup is authoritative and works after
         # restart. Its errors intentionally propagate: uncertainty must not be
         # converted into permission to submit a potentially duplicate order.
-        existing = self._broker.find_order_by_client_order_id(idempotency_key)
-        if existing is not None:
-            self._submitted_order_ids[idempotency_key] = existing
-            return existing
-        return None
+        return self._broker.find_order_by_client_order_id(idempotency_key)
 
 
 # ---------------------------------------------------------------------------

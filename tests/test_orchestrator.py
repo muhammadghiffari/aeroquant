@@ -26,15 +26,13 @@ from orchestrator import (
     CandidateReadiness,
     CyclePhase,
     CycleState,
-    DefaultCandidateBuilder,
     DefaultTradingMandate,
-    StubCyclePersistence,
     ValidatedCandidate,
     build_graph,
     compile_graph,
     make_thread_config,
 )
-from orchestrator.boundaries import CandidateBuilder, EvidenceGatherer, TradingMandate
+from orchestrator.boundaries import CandidateBuilder, CyclePersistence, EvidenceGatherer, TradingMandate
 from orchestrator.state import (
     BullBearReport,
     ChiefReport,
@@ -44,6 +42,33 @@ from orchestrator.state import (
     VolatilityReport,
 )
 from orchestrator import nodes as node_module
+
+
+class StubCyclePersistence(CyclePersistence):
+    """Stub: in-memory only. No database. Use for tests only."""
+
+    def __init__(self) -> None:
+        self._store: dict[str, "CycleState"] = {}
+
+    def _key(self, alpaca_account_id: str, cycle_id: str) -> str:
+        return f"{alpaca_account_id}:{cycle_id}"
+
+    def save(self, cycle_state: "CycleState") -> tuple[bool, str]:
+        self._store[self._key(cycle_state.alpaca_account_id, cycle_state.cycle_id)] = (
+            cycle_state
+        )
+        return True, ""
+
+    def load(self, alpaca_account_id: str, cycle_id: str) -> "CycleState | None":
+        return self._store.get(self._key(alpaca_account_id, cycle_id))
+
+    def latest(self, alpaca_account_id: str) -> "CycleState | None":
+        matches = [
+            s for key, s in self._store.items() if key.startswith(f"{alpaca_account_id}:")
+        ]
+        if not matches:
+            return None
+        return max(matches, key=lambda s: s.started_at)
 
 
 class FixtureEvidenceGatherer(EvidenceGatherer):
@@ -255,7 +280,7 @@ def compiled_workflow(
     return compile_graph(
         mandate=mandate or DefaultTradingMandate(),
         gatherer=gatherer or FixtureEvidenceGatherer(),
-        builder=candidate_builder or DefaultCandidateBuilder(),
+        builder=candidate_builder or FixtureCandidateBuilder([]),
         quant_engine=QuantEngine(),
         risk_manager=risk_manager or RiskManager(),
         persistence=persistence or StubCyclePersistence(),
@@ -272,7 +297,6 @@ class TestCycleState:
         with pytest.raises(ValidationError):
             CycleState(alpaca_account_id="account", cycle_id="")
         state = CycleState(alpaca_account_id="account", cycle_id="cycle")
-        assert state.to_thread_id() == "account:cycle"
         assert state.candidate_readiness == CandidateReadiness.NOT_READY
 
     def test_state_forbids_credentials_and_unexpected_fields(self):
@@ -288,11 +312,11 @@ class TestCycleState:
         assert not {"api_key", "api_secret", "password", "credentials"} & names
 
     def test_repair_counter_is_bounded(self):
-        state = CycleState(alpaca_account_id="account", cycle_id="cycle")
-        for expected in range(1, 4):
-            state = state.advance_repair_hop()
-            assert state.repair_hop == expected
-        assert state.advance_repair_hop().repair_hop == 3
+        for hop in range(4):
+            state = CycleState(alpaca_account_id="account", cycle_id="cycle", repair_hop=hop)
+            assert state.at_max_repair_hops is (hop == 3)
+        with pytest.raises(ValidationError):
+            CycleState(alpaca_account_id="account", cycle_id="cycle", repair_hop=4)
 
 
 class TestTopologyAndThreadIds:
@@ -309,7 +333,7 @@ class TestTopologyAndThreadIds:
         uncompiled = build_graph(
             mandate=DefaultTradingMandate(),
             gatherer=FixtureEvidenceGatherer(),
-            builder=DefaultCandidateBuilder(),
+            builder=FixtureCandidateBuilder([]),
             quant_engine=QuantEngine(),
             risk_manager=RiskManager(),
             persistence=StubCyclePersistence(),
@@ -422,7 +446,7 @@ class TestDurableSqliteCheckpoints:
             journal_mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
             checkpoint_count = connection.execute(
                 "SELECT COUNT(*) FROM checkpoints WHERE thread_id = ?",
-                (state.to_thread_id(),),
+                (config["configurable"]["thread_id"],),
             ).fetchone()[0]
         assert journal_mode.lower() == "wal"
         assert checkpoint_count > 0
@@ -537,11 +561,11 @@ class TestDurableSqliteCheckpoints:
         assert recovered.stdout.strip() == "recovered-from-disk"
 
 class TestCandidateAndRiskBoundary:
-    def test_default_candidate_builder_is_explicit_not_ready(self):
+    def test_a_builder_without_a_candidate_is_explicit_not_ready(self):
         state = CycleState(alpaca_account_id="account", cycle_id="cycle", evidence={"symbol": "XSP"})
         result = node_module.node_candidates(
             state,
-            builder=DefaultCandidateBuilder(),
+            builder=FixtureCandidateBuilder([]),
             mandate=DefaultTradingMandate(),
         )
         assert result.phase == CyclePhase.CANDIDATES

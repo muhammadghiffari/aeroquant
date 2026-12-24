@@ -49,9 +49,6 @@ logger = logging.getLogger("aeroquant.candidate_builder")
 # XSP options multiplier (same as SPY, 1/10 of SPX)
 XSP_MULTIPLIER = 100
 
-# ATM threshold: strike within this fraction of spot is considered ATM
-ATM_BAND = 0.02   # 2% either side of spot
-
 # Largest distance of a sold contract from its target delta. A chosen number: see docs/DECISIONS.md
 MAX_DELTA_DISTANCE = 0.05
 

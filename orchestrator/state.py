@@ -335,27 +335,6 @@ class CycleState(BaseModel):
         inspect(self.evidence)
         return self
 
-    def to_thread_id(self) -> str:
-        """
-        Account-scoped thread_id per PRD §5.4.
-
-        Must be used as the checkpointer thread_id — never cycle_id alone.
-        """
-        return f"{self.alpaca_account_id}:{self.cycle_id}"
-
-    def next_phase(self, next_phase: CyclePhase) -> "CycleState":
-        """Return a copy with the phase updated (immutable update pattern)."""
-        return self.model_copy(deep=True, update={"phase": next_phase})
-
-    def advance_repair_hop(self) -> "CycleState":
-        """Return a copy with repair_hop incremented."""
-        if self.repair_hop >= MAX_REPAIR_HOPS:
-            return self.model_copy(deep=True)
-        return self.model_copy(
-            deep=True,
-            update={"repair_hop": self.repair_hop + 1}
-        )
-
     @property
     def at_max_repair_hops(self) -> bool:
         return self.repair_hop >= MAX_REPAIR_HOPS

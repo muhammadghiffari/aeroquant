@@ -357,3 +357,28 @@ def test_without_an_answer_about_open_positions_nothing_is_sent(tmp_path, monkey
     monkeypatch.setattr(broker, "get_positions", fail)
     run_cycle._open_position(cycle, broker, store, lambda: now[0])
     assert store.orders("PA-SIM") == []
+
+
+def test_the_order_and_the_settings_hold_no_second_copy_of_the_exit_rule():
+    """Only DefaultExitPolicy decides about profit and stop. Another number would look as if it did."""
+    from agents.risk_manager import OrderIntent, RiskParams
+
+    for unused in ("tp_frac", "sl_frac", "min_loss_pct", "iv_rank_entry_threshold"):
+        with pytest.raises(TypeError):
+            RiskParams(**{unused: 1.0})
+    assert not {"tp_credit_threshold", "sl_credit_threshold"} & set(OrderIntent.model_fields)
+
+
+def test_a_cycle_saved_before_the_audit_still_loads(tmp_path):
+    from evaluation.report import build_report
+
+    cycle_id = replay("approved", tmp_path).cycle.cycle_id
+    store = SqliteCyclePersistence(tmp_path / "cycles.db")
+    new = store.load("PA-SIM", cycle_id)
+    old = json.loads(new.model_dump_json())
+    old["risk_decision"]["order_intent"] |= {"tp_credit_threshold": 0.5575, "sl_credit_threshold": -1.3938}
+    with store._db:
+        store._db.execute("UPDATE cycles SET state = ?", (json.dumps(old),))
+    loaded = store.load("PA-SIM", cycle_id)
+    assert loaded.risk_decision.order_intent.legs == new.risk_decision.order_intent.legs
+    assert "Approved" in build_report(store, "PA-SIM", cycle_id)

@@ -14,7 +14,6 @@ import pytest
 
 from execution.force_close_guard import (
     ForceCloseGuard,
-    ForceCloseJob,
     ShortLegPosition,
     PositionStatus,
 )
@@ -137,15 +136,6 @@ class TestIdempotency:
         orders2 = guard.assess(open_legs=[leg], now=make_now())
         assert orders2 == []
 
-    def test_claimed_legs_tracked(self):
-        """get_claimed_legs() returns tracked legs."""
-        guard = ForceCloseGuard(dte_threshold_hours=24)
-        leg = make_short_leg(leg_id="track-leg", expiration_hours_from_now=20.0)
-        guard.assess(open_legs=[leg], now=make_now())
-
-        claimed = guard.get_claimed_legs()
-        assert "track-leg" in claimed
-
     def test_on_close_confirmed_clears_claim(self):
         """on_close_confirmed() removes leg from claimed set."""
         guard = ForceCloseGuard(dte_threshold_hours=24)
@@ -159,7 +149,7 @@ class TestIdempotency:
             now=make_now(),
         )
 
-        assert "confirmed-leg" not in guard.get_claimed_legs()
+        assert "confirmed-leg" not in guard._claimed_legs
 
     def test_on_close_cancelled_releases_claim(self):
         """on_close_cancelled() releases claim so assess() can retry."""
@@ -173,7 +163,7 @@ class TestIdempotency:
             now=make_now(),
         )
 
-        assert "cancelled-leg" not in guard.get_claimed_legs()
+        assert "cancelled-leg" not in guard._claimed_legs
         # Next assessment should create a new order
         orders = guard.assess(open_legs=[leg], now=make_now())
         assert len(orders) == 1
@@ -275,45 +265,7 @@ class TestLimitPrice:
         orders = guard.assess(open_legs=[leg], now=make_now())
 
         assert orders == []
-        assert guard.get_claimed_legs() == {}
-
-
-# ---------------------------------------------------------------------------
-# ForceCloseJob Tests
-# ---------------------------------------------------------------------------
-
-class TestForceCloseJob:
-    def test_job_created(self):
-        """ForceCloseJob holds multiple CloseOrders."""
-        guard = ForceCloseGuard(dte_threshold_hours=24)
-        legs = [
-            make_short_leg(leg_id=f"job-leg-{i}", expiration_hours_from_now=20.0)
-            for i in range(3)
-        ]
-        orders = guard.assess(open_legs=legs, now=make_now())
-
-        job = ForceCloseJob(
-            job_id="job-001",
-            close_orders=orders,
-            status="pending",
-        )
-
-        assert len(job.close_orders) == 3
-        assert job.status == "pending"
-
-    def test_job_status_transitions(self):
-        """Job status transitions from pending → submitted → completed."""
-        guard = ForceCloseGuard(dte_threshold_hours=24)
-        leg = make_short_leg(leg_id="job-transition", expiration_hours_from_now=20.0)
-        orders = guard.assess(open_legs=[leg], now=make_now())
-
-        job = ForceCloseJob(job_id="job-002", close_orders=orders)
-
-        assert job.status == "pending"
-        job.status = "submitted"
-        assert job.status == "submitted"
-        job.status = "completed"
-        assert job.status == "completed"
+        assert guard._claimed_legs == {}
 
 
 # ---------------------------------------------------------------------------

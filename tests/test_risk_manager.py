@@ -91,8 +91,6 @@ class TestRiskManagerApprovesValidProposals:
 
         intent = decision.order_intent
         assert intent.mleg_atomic is True
-        assert intent.tp_credit_threshold > 0  # 50% of max credit
-        assert intent.sl_credit_threshold < 0  # -125% of max credit = negative
         assert len(intent.legs) == 4  # Iron Condor: 4 legs
 
         # Limit prices should be 5% padded toward adverse side
@@ -397,24 +395,6 @@ class TestGlobalHalt:
 # ---------------------------------------------------------------------------
 
 class TestOrderIntentValidation:
-    def test_tp_threshold_correct(self, risk_manager):
-        """TP = 50% of max credit."""
-        proposal = make_iron_condor_proposal(net_credit=1.00)
-        decision = risk_manager.evaluate(proposal)
-        intent = decision.order_intent
-
-        # TP at 50% of max credit = 50% of $1.00 = $0.50
-        assert intent.tp_credit_threshold == 0.50
-
-    def test_sl_threshold_correct(self, risk_manager):
-        """SL = -125% of max credit (negative, it's a loss threshold)."""
-        proposal = make_iron_condor_proposal(net_credit=1.00)
-        decision = risk_manager.evaluate(proposal)
-        intent = decision.order_intent
-
-        # SL at -125% of max credit = -$1.25
-        assert intent.sl_credit_threshold == -1.25
-
     def test_limit_prices_5pct_padded(self, risk_manager):
         """Limit prices are 5% padded toward adverse side."""
         proposal = make_iron_condor_proposal()

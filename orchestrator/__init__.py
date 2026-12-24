@@ -37,12 +37,9 @@ from orchestrator.state import (
 from orchestrator.boundaries import (
     CandidateBuilder,
     CyclePersistence,
-    DefaultCandidateBuilder,
     DefaultExitPolicy,
     DefaultTradingMandate,
     EvidenceGatherer,
-    StubCyclePersistence,
-    StubEvidenceGatherer,
     TradingMandate,
     ExitPolicy,
 )
@@ -79,11 +76,8 @@ __all__ = [
     "ExitPolicy",
     "EvidenceGatherer",
     "CyclePersistence",
-    "DefaultCandidateBuilder",
     "DefaultTradingMandate",
     "DefaultExitPolicy",
-    "StubEvidenceGatherer",
-    "StubCyclePersistence",
     "XSPCandidateBuilder",
     # Graph
     "DEFAULT_CHECKPOINT_DATABASE",

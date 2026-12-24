@@ -16,7 +16,6 @@ from execution.broker import AlpacaBroker
 from execution.order_dispatcher import OrderDispatcher, DispatchResult
 from execution.force_close_guard import (
     ForceCloseGuard,
-    ForceCloseJob,
     ShortLegPosition,
     CloseOrder,
     PositionStatus,
@@ -32,7 +31,6 @@ __all__ = [
     "OrderDispatcher",
     "DispatchResult",
     "ForceCloseGuard",
-    "ForceCloseJob",
     "ShortLegPosition",
     "CloseOrder",
     "PositionStatus",

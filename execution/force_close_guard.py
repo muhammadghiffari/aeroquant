@@ -42,8 +42,8 @@ COMPATIBLE WITH BROKER-CONFIRMED CLOSE STATE
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import Enum
 from typing import Literal
 
@@ -133,23 +133,6 @@ class CloseOrder(BaseModel):
     dte_hours: float = Field(
         description="Hours remaining until contract expiry at time of assessment"
     )
-
-
-@dataclass
-class ForceCloseJob:
-    """
-    Scheduled job record produced by assess().
-
-    The orchestrator persists this and runs the actual close orders.
-    On completion (fill or cancellation), on_close_confirmed() is called.
-    """
-
-    job_id: str
-    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
-    close_orders: list[CloseOrder] = field(default_factory=list)
-    status: Literal["pending", "submitted", "completed", "partial", "failed"] = "pending"
-    submitted_at: datetime | None = None
-    completed_at: datetime | None = None
 
 
 class ForceCloseGuard:
@@ -309,10 +292,6 @@ class ForceCloseGuard:
                 "force_close_cancelled leg=%s reason=%s — will retry next cycle",
                 leg_id, reason
             )
-
-    def get_claimed_legs(self) -> dict[str, datetime]:
-        """Return the current claimed-leg set (for orchestrator audit)."""
-        return dict(self._claimed_legs)
 
     def _hours_until_expiry(self, expiry: datetime, now: datetime) -> float:
         """Calendar hours until expiry. Positive = still alive."""

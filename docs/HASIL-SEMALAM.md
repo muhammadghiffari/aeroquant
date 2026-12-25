@@ -2,7 +2,7 @@
 
 **Ini hasil lama.** Yang dicoret sudah tidak berlaku. Keadaan sekarang ada di `docs/PROGRESS.md`, dan langkah untukmu ada di `docs/HUMAN.md`.
 
-Cabang lokal `final/end-to-end`. Belum di-push, belum ada pull request.
+Cabang lokal `final/end-to-end`. Di-push 25 Desember 2026; belum ada pull request.
 
 ## Yang sudah jalan, dengan bukti
 
@@ -28,7 +28,7 @@ Program ini tidak menjanjikan untung.
 Langkah lengkapnya ada di `docs/HUMAN.md`.
 
 1. Ganti kunci yang pernah dipakai lewat gateway lama.
-2. Bicarakan dengan Radith soal alamat server di cabangnya, sebelum repo dibuka untuk umum.
+2. Bicarakan data server dengan Radith (lihat `docs/HUMAN.md`).
 3. Tanya Amil, Radith dan Raka apakah nama dan kalimat tentang mereka di README sudah benar.
 4. Baca cabang ini, push, tunggu CI hijau, lalu merge ke `main`.
 5. Kalau mau: coba akun paper dan validator dengan data asli.

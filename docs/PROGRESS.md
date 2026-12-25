@@ -30,7 +30,7 @@ Command for all checks: `python -m pytest -q` and `ruff check .`
 | R9 Report | pass | `tests/test_report.py`, `docs/sample-report.html` |
 | R10 Validator | pass on small test series | `tests/test_validator.py`; never run on real prices |
 | R11 Live-account block | pass | `test_a_live_address_or_account_stops_the_command`, `tests/test_paper.py` |
-| CI is green | **not shown** | nothing was pushed. The same steps pass in a fresh clone on Linux (see the last section) |
+| CI is green | pass on the branch | GitHub run 51719408417 at `e176513`, 2026-12-25: ruff and pytest succeeded. The same steps pass in a fresh clone on Linux (see the last section) |
 | Work is on `main` | **not yet** | the owner merges: `docs/HUMAN.md` |
 | Sample report, no placeholders | pass | `docs/sample-report.html`, `README.md` |
 

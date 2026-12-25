@@ -110,5 +110,5 @@
 
 ## Before the repo goes public (owner decides, agent does not act)
 
-- [ ] `docs/START-HERE.md` on branch `strategy/radith` holds the server's public IP address on 4 lines. Remove it before the repo is opened to the public. That branch belongs to Radith: ask Ghiffari first, wait for a clear yes, and do not push, rewrite or delete anything there. Never copy the address into any file, log, commit message or report
+- [ ] Server details on Radith's branch must be settled with Radith. That branch belongs to Radith: ask Ghiffari first, wait for a clear yes, and do not push, rewrite or delete anything there. Never copy the address into any file, log, commit message or report
 - [ ] Removing the lines does not remove the address from the git history. Ask Ghiffari whether the server is still in use before deciding if the history matters

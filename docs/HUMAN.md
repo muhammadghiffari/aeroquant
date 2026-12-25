@@ -8,17 +8,16 @@ Semua perintah dijalankan di PowerShell, di folder repo ini.
 README menyebut Amil, Radith dan Raka. Tanya masing-masing: apakah namanya boleh ada di sana, dan apakah kalimatnya benar?
 - Kalimat tentang Amil dan Radith dibuat dari isi cabang mereka.
 - Raka tidak punya cabang atau commit di repo ini, jadi README hanya mengatakan itu. Kalau kamu tahu apa yang dikerjakan Raka, ganti kalimatnya.
-- Cabang `strategy/radith` disebut tanpa tautan, karena di sana ada alamat server.
 
 ## 2. Ganti kunci lama
 Anggap semua kunci yang pernah dipakai lewat gateway lama sudah diketahui orang lain.
 1. **Anthropic:** buka https://platform.claude.com/keys/api-keys, buat kunci baru, lalu hapus yang lama. Kunci baru hanya ditampilkan sekali, jadi langsung simpan di `.env`.
 2. **Featherless**, hanya kalau pernah kamu pakai: masuk ke https://featherless.ai, cari bagian kunci API di pengaturan akunmu, lalu lakukan hal yang sama.
 
-## 3. Sepakati alamat server dengan Radith
-Lakukan ini sebelum repo dibuka untuk umum. Berkas `docs/START-HERE.md` di cabang `strategy/radith` memuat alamat publik sebuah server di 4 baris. Cabang itu milik Radith, jadi tidak ada yang diubah di sana.
-1. Sepakati dengan Radith untuk menghapus baris-baris itu.
-2. Menghapus baris tidak membersihkan riwayat git. Cari tahu apakah server itu masih dipakai, lalu putuskan apakah riwayatnya perlu diurus.
+## 3. Bicarakan data server dengan Radith
+Repo ini publik. Rinciannya sengaja tidak ditulis di sini; ada di laporan lokal pemilik.
+1. Sepakati dengan Radith apa yang dihapus dari cabangnya. Cabang itu milik Radith, jadi tidak ada yang diubah di sana.
+2. Menghapus baris tidak membersihkan riwayat git. Cari tahu apakah server itu masih dipakai, dan amankan servernya kalau masih.
 
 ## 4. Periksa batas 5% dengan harga opsi asli
 Batas selisih harga beli dan jual baru dicoba dengan harga buatan, karena tidak ada kunci.
@@ -30,12 +29,11 @@ Batas selisih harga beli dan jual baru dicoba dengan harga buatan, karena tidak 
 3. Untuk setiap opsi, hitung (ask - bid) / ((ask + bid) / 2).
 4. Kalau opsi yang murah biasanya di atas 5%, program ini hampir tidak akan pernah membuka posisi. Pilih batas baru, ubah `max_spread_pct` di `agents/risk_manager.py`, dan tulis alasannya di `docs/DECISIONS.md`.
 
-## 5. Baca, push, pull request, merge
-Belum ada yang di-push. Hasil kerja ada di cabang lokal `final/end-to-end`; `main` hanya berisi rencana lama dan dua skrip.
+## 5. Baca, pull request, merge
+Cabang `final/end-to-end` sudah di-push pada 25 Desember 2026, dan CI-nya hijau; `main` hanya berisi rencana lama dan dua skrip.
 1. Baca perubahannya: `git log --stat origin/strategy/ghiffari..final/end-to-end` untuk daftar commit, dan `git diff origin/strategy/ghiffari...final/end-to-end` untuk isinya.
-2. Alamat push di clone ini sengaja dimatikan. Pasang lagi: `git remote set-url --push origin https://github.com/muhammadghiffari/aeroquant`.
-3. Push cabangnya: `git push -u origin final/end-to-end`.
-4. Buka pull request ke `main`, tunggu sampai CI hijau, lalu merge.
+2. Buka pull request ke `main`: `gh pr create --repo muhammadghiffari/aeroquant --base main --head final/end-to-end --fill`.
+3. Tunggu sampai CI hijau, lalu merge.
 
 ## 6. Kalau mau: validator dengan harga asli
 Ini belum dijalankan. Syarat sumber datanya diperiksa pada 24 Desember 2026: FRED menandai seri S&P 500 "pre-approval required" (https://fred.stlouisfed.org/series/SP500) dan melarang isinya disimpan (https://fred.stlouisfed.org/legal/), dan Cboe meminta izin sebelum isinya dipakai (https://www.cboe.com/use-of-content). Menerima syarat seperti itu adalah keputusanmu, jadi baca dulu halamannya.
